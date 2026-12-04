@@ -399,16 +399,19 @@
                 :hint="
                   form.externalSearch.provider === 'searxng'
                     ? 'SearXNG 不使用密钥。'
-                    : 'Key 为当前服务商专属，切换服务商后必须重新填写；留空或保持打码值表示不修改，页面不回显明文。'
+                    : 'Key 为当前服务商专属，切换服务商后必须重新填写；留空或保持打码值表示不修改，页面不回显明文。点击小眼睛可查看已保存值，收起后继续打码。'
                 "
                 @help="openHelp"
               >
-                <el-input
+                <SecretValueInput
+                  ref="searchKeyInput"
                   id="ai-search-key"
                   v-model="form.externalSearch.apiKey"
+                  :target="`${form.externalSearch.provider}:${form.externalSearch.baseUrl}:${searchKeyVersion}`"
+                  target-change-value=""
+                  :reveal="revealSearchKey"
                   :disabled="form.externalSearch.provider === 'searxng'"
-                  type="password"
-                  show-password
+                  aria-label="搜索 API Key"
                   autocomplete="new-password"
                   :placeholder="esApiKeyPlaceholder"
                 />
@@ -905,6 +908,7 @@ import ParamHelpDrawer from '../components/ParamHelpDrawer.vue'
 import AiSettingField from '../components/AiSettingField.vue'
 import ProviderModelPicker from '../components/ProviderModelPicker.vue'
 import AiConnectionManager from '../components/AiConnectionManager.vue'
+import SecretValueInput from '../components/SecretValueInput.vue'
 import { normalizeAiSettings, aiSettingsError, sanitizeAiSettingsForUi, safeHttpUrl, defaultExternalSearch } from '../aiSettings'
 
 const withExternalDefaults = normalizeAiSettings
@@ -1319,7 +1323,18 @@ const onSearchProviderChange = () => {
   if (!es) return
   es.apiKey = ''
   es.baseUrl = ''
+  searchKeyVersion.value++
   ElMessage.info('已切换搜索服务商，请重新填写该服务商的 Key 与地址')
+}
+
+const searchKeyInput = ref(null), searchKeyVersion = ref(0)
+const savedSearchTarget = ref('')
+const searchTarget = computed(() => `${form.value.externalSearch.provider}:${form.value.externalSearch.baseUrl}`)
+const revealSearchKey = async () => {
+  if (searchTarget.value !== savedSearchTarget.value)
+    throw new Error('搜索服务商或地址已变更，请先保存新配置再查看')
+  const { data } = await api.post('/config/ai/reveal-search-key', {}, { skipErrorMessage: true })
+  return data?.value
 }
 
 const esVerdictLabel = (v) => ({
@@ -1330,6 +1345,7 @@ const esVerdictType = (v) => ({
 }[v] || 'info')
 const esHost = (u) => { try { return new URL(u).host } catch { return u } }
 // 检索结果链接的 http/https 白名单：非 http(s) 的命中（畸形/恶意数据）降级为纯文本，不生成 <a href>
+watch(() => form.value.externalSearch.enabled, value => { if (!value) searchKeyInput.value?.hide() })
 const esHits = computed(() =>
   (esProbeResult.value?.hits || []).map((h) => ({ ...h, safeUrl: safeHttpUrl(h.url) })))
 
@@ -1561,7 +1577,7 @@ const HELP = {
     lines: [
       'SearXNG 免 Key，输入框禁用。',
       'Tavily / 博查 / Brave / DeepSeek 必填；自定义通道选填，填了则以 Bearer 发送。',
-      '只存在本机数据库，页面不回显明文。',
+      '只存在本机数据库，普通读取不回显明文；点击小眼睛可按需查看已保存值，收起后恢复掩码。',
       'Key 是服务商专属的：切换服务商后不会带过去，必须重新填写。',
       '同一服务商下，留空或保持打码值表示不修改；填新值会直接覆盖。'
     ]
@@ -1602,16 +1618,20 @@ const {
   visible: helpVisible, index: helpIndex, total: helpTotal, title: helpTitle,
   lines: helpLines, current: helpCurrent, label: helpLabel, open: openHelp, step: stepHelp
 } = useParamHelp(HELP, HELP_ORDER, () => form.value)
+watch(() => helpVisible.value, value => { if (!value) searchKeyInput.value?.hide() })
 
 // 套用服务端配置。结构无效（如 `{}`、缺少可选字段列表）时返回 null 且不建立 baseline，
 // 避免空表单覆盖服务器配置；成功时返回 sanitize 是否收敛过（越界旧值被按界面范围显示）。
 const ingestConfig = (data) => {
   if (!data || typeof data !== 'object'
     || !Array.isArray(data.availableProviders) || !Array.isArray(data.availableCharacters)) return null
+  searchKeyInput.value?.hide()
+  searchKeyVersion.value++
   const next = withExternalDefaults(data)
   const savedPayload = JSON.stringify(configPayload(next))
   const converged = sanitizeAiSettingsForUi(next)
   form.value = next
+  savedSearchTarget.value = searchTarget.value
   // 新读入的配置代表该连接的最新基线，避免把旧连接的预算记到新连接名下；
   // 旧快照也可能来自预设应用/重载之前的表单状态，继续保留会在切回时覆盖新基线。
   budgetSnapshots.clear()

@@ -15,10 +15,11 @@ async function openConnectionManager(page, { create = false, discoverModels = mo
     connections: [{
       id: 'primary', name: '主账号', protocol: 'openai', apiBaseUrl: 'https://model.example.test/v1',
       apiKey: '********', hasApiKey: true, defaultModel: 'batch-00', timeoutSeconds: 60,
-      headers: { 'X-Saved': 'saved-value' }, models: modelList('batch', 105),
+      headers: { 'X-Saved': '********' }, models: modelList('batch', 105),
       updatedAt: '2026-11-13T00:00:00.000Z', revision: 1
     }],
-    writes: [], discoverModels
+    writes: [], discoverModels,
+    secrets: { primary: 'synthetic-connection-key', headers: { 'X-Saved': 'synthetic-header-secret' } }
   }
   const config = normalizeAiSettings({
     providerConnectionId: 'primary', connections: state.connections,
@@ -47,6 +48,13 @@ async function openConnectionManager(page, { create = false, discoverModels = mo
       const saved = { ...body(), id: `connection-${state.connections.length}`, updatedAt: '2026-11-13T00:00:01.000Z', hasApiKey: !!body().apiKey, apiKey: body().apiKey ? '********' : '' }
       state.connections.push(saved)
       return route.fulfill({ json: saved })
+    }
+    if (path.startsWith('/api/config/ai/connections/') && path.endsWith('/reveal-secret')) {
+      const id = path.split('/').at(-2), target = body()
+      const value = target.headerName ? state.secrets.headers[target.headerName] : state.secrets[id]
+      return value
+        ? route.fulfill({ json: { value } })
+        : route.fulfill({ status: 404, json: { error: '没有可查看的已保存值' } })
     }
     if (path.startsWith('/api/config/ai/connections/') && method === 'PUT') {
       state.writes.push({ path, method, body: body() })
@@ -143,6 +151,23 @@ test('请求头状态跟随所在行：删行后明文状态与值不串行，pa
   await expect(page.locator('.el-message', { hasText: '连接已保存' })).toBeVisible()
   const saved = state.writes.find(write => write.method === 'PUT' && write.path.endsWith('/connections/primary'))
   expect(saved.body.headers).toEqual({ 'X-Test-One': 'v1', 'X-Test-Two': 'v2' })
+})
+
+test('已保存请求头可查看真实值并隐藏，改名后不沿用旧目标', async ({ page }) => {
+  const { dialog } = await openConnectionManager(page)
+  await dialog.getByRole('button', { name: '高级连接选项', exact: true }).click()
+  const saved = dialog.locator('.connection-header-row').first()
+  const value = saved.getByLabel('请求头 1 内容', { exact: true })
+  await expect(value).toHaveValue('********')
+  await saved.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(value).toHaveValue('synthetic-header-secret')
+  await expect(value).toHaveAttribute('type', 'text')
+  await saved.getByRole('button', { name: '隐藏', exact: true }).click()
+  await expect(value).toHaveValue('********')
+  await saved.getByLabel('请求头 1 名称', { exact: true }).fill('X-Renamed')
+  await saved.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(page.locator('.el-message', { hasText: '请求头名称或接口地址已变更' })).toBeVisible()
+  await expect(value).toHaveValue('********')
 })
 
 // —— 群列表 ——

@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Mutter.Core.Models.Config;
 
 namespace Mutter.Web.Models;
@@ -27,4 +28,17 @@ public sealed class AiConnectionDto : AiConnectionInputDto
     public bool HasApiKey { get; set; }
     public bool IsCurrent { get; set; }
     public int PresetCount { get; set; }
+}
+
+/// <summary>用户明确点击“查看已保存值”时才返回秘密明文；可写 DTO 不承担此职责。</summary>
+public sealed class RevealedSecretDto
+{
+    public string Value { get; set; } = string.Empty;
+}
+
+/// <summary>省略 HeaderName 时取连接 API Key；填写时只取该已保存请求头的值。</summary>
+public sealed class RevealConnectionSecretDto
+{
+    [StringLength(100)]
+    public string? HeaderName { get; set; }
 }
