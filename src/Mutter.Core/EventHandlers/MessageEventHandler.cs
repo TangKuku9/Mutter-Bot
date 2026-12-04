@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -38,13 +37,6 @@ public class MessageEventHandler
     private string _botId = string.Empty;
 
     private readonly ConcurrentDictionary<string, DateTime> _processedMsgIds = new();
-
-    /// <summary>
-    /// 内容级去重：防止 QQ 服务端用不同 msgId 重复投递同一条消息。
-    /// Key = groupId:senderId:contentHash，Value = 首次处理时间。
-    /// </summary>
-    private readonly ConcurrentDictionary<string, DateTime> _recentContentKeys = new();
-    private const int ContentDedupWindowSeconds = 30;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -107,103 +99,6 @@ public class MessageEventHandler
         }
 
         return true;
-    }
-
-    /// <summary>
-    /// 内容级去重检查：同群+同用户+同内容在窗口期内视为重复。
-    /// 指纹使用规范化文本（剥离所有 @ 段、合并空白），避免 QQ 服务端
-    /// 用不同 @ 段格式（如 &lt;@!123&gt; vs &lt;@123&gt;）重复投递时绕过去重。
-    /// </summary>
-    private bool IsContentDuplicate(string groupId, string senderId, string content)
-    {
-        var contentFingerprint = NormalizeForFingerprint(content);
-        // 截取前 100 字符作为指纹，避免长文本占用过多内存
-        if (contentFingerprint.Length > 100)
-            contentFingerprint = contentFingerprint[..100];
-        var key = $"{groupId}:{senderId}:{contentFingerprint}";
-        var now = DateTime.UtcNow;
-
-        // 清理过期条目（低频执行）
-        if (_recentContentKeys.Count > 500)
-        {
-            var cutoff = now.AddSeconds(-ContentDedupWindowSeconds);
-            foreach (var kv in _recentContentKeys)
-            {
-                if (kv.Value < cutoff)
-                    _recentContentKeys.TryRemove(kv.Key, out _);
-            }
-        }
-
-        if (!_recentContentKeys.TryAdd(key, now))
-        {
-            // Key 已存在，检查是否在窗口期内
-            if (_recentContentKeys.TryGetValue(key, out var firstSeen))
-            {
-                if ((now - firstSeen).TotalSeconds < ContentDedupWindowSeconds)
-                    return true; // 重复
-
-                // 窗口期已过，更新时间
-                _recentContentKeys[key] = now;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// 指纹输入。纯图片/表情消息的文本是同一个占位，不带图片身份的话，
-    /// 同一个人 30 秒内转发的两张不同图会被判成重复投递丢掉。
-    /// </summary>
-    private static string ContentSignature(ParsedMessage parsed)
-    {
-        // 指纹只在内存里去重，进程内自洽即可，不需要跨进程稳定的摘要
-        return parsed.ImageUrls.Count == 0
-            ? parsed.PlainText
-            : $"{parsed.PlainText}#{parsed.ImageUrls[0].GetHashCode():X8}";
-    }
-
-    /// <summary>
-    /// 规范化消息文本用于指纹比对：剥离所有 &lt;...&gt; 段（@ 提及、表情等），
-    /// 合并多余空白。这样 QQ 服务端用不同 @ 段格式重复投递同一消息时，
-    /// 指纹保持一致，能被 <see cref="IsContentDuplicate"/> 识别。
-    /// </summary>
-    private static string NormalizeForFingerprint(string content)
-    {
-        if (string.IsNullOrEmpty(content)) return string.Empty;
-
-        var sb = new StringBuilder(content.Length);
-        var inSegment = false;
-        foreach (var c in content)
-        {
-            if (c == '<') { inSegment = true; continue; }
-            if (inSegment)
-            {
-                if (c == '>') inSegment = false;
-                continue;
-            }
-            sb.Append(c);
-        }
-
-        // 合并连续空白并 Trim，避免首尾空格差异导致指纹不一致
-        var text = sb.ToString().Trim();
-        if (string.IsNullOrEmpty(text)) return string.Empty;
-
-        var normalized = new StringBuilder(text.Length);
-        var lastWasSpace = false;
-        foreach (var c in text)
-        {
-            if (char.IsWhiteSpace(c))
-            {
-                if (!lastWasSpace) normalized.Append(' ');
-                lastWasSpace = true;
-            }
-            else
-            {
-                normalized.Append(c);
-                lastWasSpace = false;
-            }
-        }
-        return normalized.ToString();
     }
 
     public async Task HandleDispatchAsync(QqDispatch dispatch, CancellationToken ct = default)
@@ -327,19 +222,14 @@ public class MessageEventHandler
 
     private async Task HandleGroupMessageAsync(GroupMessageEvent evt, bool isAtBot, CancellationToken ct)
     {
-        if (evt.Author?.Bot == true) return;
-        if (string.IsNullOrEmpty(evt.Id)) return;
-        if (!_groupGate.ShouldHandle(evt.Id, isAtBot, out var reprocessAsAt)) return;
-
-        if (reprocessAsAt)
-            _logger.LogInformation("全量事件先到达，@ 事件补走回复链路: MsgId={MessageId}", evt.Id);
+        if (evt.Author?.Bot == true || string.IsNullOrEmpty(evt.Id)) return;
+        var route = await _router.RouteGroupAsync(evt.GroupOpenid, isAtBot, evt.Content, ct);
+        if (!route.ShouldProcess && !route.ShouldObserve && !route.CollectStickers) return;
+        var mention = isAtBot || route.BotMentionCode is not null;
+        var messageIndex = evt.MessageScene?.MsgIdx;
+        if (!_groupGate.ShouldHandle(evt.GroupOpenid, evt.Id, messageIndex, mention, out var observedId)) return;
 
         var parsed = _parser.Parse(evt.Content, evt.Attachments);
-
-        // 先路由：全量模式下平台不再单独下发 @ 事件，"有没有被 @"只能靠群配置的识别码从
-        // content 里认出来。认出来就按 @ 处理（必须回话），并且像官方那样把 at 段剥掉再喂模型。
-        var route = await _router.RouteGroupAsync(evt.GroupOpenid, isAtBot, evt.Content, ct);
-        var mention = isAtBot || route.BotMentionCode is not null;
         if (route.BotMentionCode is not null)
         {
             _logger.LogInformation("按识别码判定为 @ 机器人（本次未收到 @ 事件）: GroupId={GroupId}, MsgId={MessageId}",
@@ -347,33 +237,19 @@ public class MessageEventHandler
             parsed.PlainText = BotMention.Strip(parsed.PlainText, route.BotMentionCode);
         }
         parsed.HasAtBot = mention;
-        if (!reprocessAsAt && route.CollectStickers && parsed.Sticker is { } sticker)
-            _stickerCollector?.TryEnqueue(evt.GroupOpenid, sticker);
-
-        // 内容级去重：QQ 服务端可能用不同 msgId 重复投递同一消息。
-        // 历史上游戏指令（「突破」「修炼」等）曾跳过此检查——去重窗口(30s)会误杀
-        // 需要短时间内重复发送相同指令的玩法（2026-08-07 事故根因）。
-        // 该玩法已随修仙域移到 xianxia 分支，主分支所有消息统一走内容级去重。
-        // 消息 ID 级去重（GroupMessageGate）仍在，足以拦截 QQ 同 msgId 重复投递。
-        var senderId = evt.Author?.MemberOpenid ?? string.Empty;
-        // 优先用平台下发的真实昵称（历史上只用了 OpenId，面板只能显示占位名）
-        var senderName = !string.IsNullOrWhiteSpace(evt.Author?.Username)
-            ? evt.Author!.Username!
-            : senderId.Length > 0 ? senderId : "Member";
-        if (!reprocessAsAt && IsContentDuplicate(evt.GroupOpenid, senderId, ContentSignature(parsed)))
-        {
-            _logger.LogWarning("检测到重复投递，跳过: GroupId={GroupId}, Sender={SenderId}, Content={Content}",
-                evt.GroupOpenid, senderId, parsed.PlainText.Length > 50 ? parsed.PlainText[..50] + "..." : parsed.PlainText);
-            return;
-        }
-
-        if (!route.ShouldProcess && !route.ShouldObserve) return;
+        if (mention) parsed.Quote = MessageParser.ParseGroupQuote(evt);
+        var senderId = !string.IsNullOrWhiteSpace(evt.Author?.MemberOpenid)
+            ? evt.Author.MemberOpenid : evt.Author?.Id ?? string.Empty;
+        var senderName = new[] { evt.Author?.MemberNickname, evt.Author?.Username, senderId }
+            .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? "Member";
 
         var role = evt.Author?.MemberRole;
 
         var chatMsg = new ChatMessage
         {
             MessageId = evt.Id,
+            QqMessageIndex = messageIndex,
+            QuotedContextJson = parsed.Quote is null ? null : JsonSerializer.Serialize(parsed.Quote),
             ChatType = 0,
             GroupId = evt.GroupOpenid,
             UserId = senderId,
@@ -386,33 +262,10 @@ public class MessageEventHandler
             CreatedAt = DateTime.UtcNow
         };
 
-        // 只有围观档（TriggerMode=2）或 @ 到才落库；纯择机观察的消息留在内存窗口，评估完即丢，
-        // 不进历史库也不推给面板 —— 群友原话要不要留，是每群的设置而不是全局开关。
-        // reprocessAsAt 时这条已由全量事件落过库，只把“被 @ 的是 bot”补上，避免重复入库与重复弹卡片。
-        if (reprocessAsAt)
-        {
-            using var scope = _scopeFactory.CreateScope();
-            var repo = scope.ServiceProvider.GetRequiredService<IMessageRepository>();
-            try { await repo.MarkAtBotAsync(evt.Id, ct); }
-            catch (Exception ex) { _logger.LogWarning(ex, "补记 @ 标记失败 MsgId={MessageId}", evt.Id); }
-        }
-        else if (route.ShouldProcess)
-        {
-            // 重复事件不会入库，Id 仍是 0；只有真正保存才推送，避免面板把快照推过一条不存在的记录。
-            if (await SaveIncomingAsync(chatMsg, ct))
-            {
-                try
-                {
-                    await _notificationService.NotifyNewMessageAsync(new
-                    {
-                        chatMsg.Id, chatMsg.ChatType, chatMsg.GroupId, chatMsg.UserId,
-                        chatMsg.UserName, chatMsg.PlainText, chatMsg.HasImage,
-                        chatMsg.HasAtBot, chatMsg.IsBotMessage, chatMsg.CreatedAt
-                    });
-                }
-                catch (Exception ex) { _logger.LogError(ex, "Notify new message failed"); }
-            }
-        }
+        if (route.ShouldProcess && !await SaveGroupIncomingAsync(chatMsg, parsed, observedId, ct)) return;
+        if (observedId is null && route.CollectStickers && parsed.Sticker is { } sticker)
+            _stickerCollector?.TryEnqueue(evt.GroupOpenid, sticker);
+        if (!route.ShouldProcess && !route.ShouldObserve) return;
 
         _logger.LogDebug("Message queued: MsgId={MessageId}, Type={MessageType}, User={UserName}",
             evt.Id, "group", senderName);
@@ -435,6 +288,44 @@ public class MessageEventHandler
         {
             _observe.Observe(evt.GroupOpenid, senderName, parsed.PlainText, evt.Id, parsed.ImageUrls);
         }
+    }
+
+    private async Task<bool> SaveGroupIncomingAsync(ChatMessage incoming, ParsedMessage parsed, string? observedId, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IMessageRepository>();
+        var stableIndex = MessageScene.IsStableIndex(incoming.QqMessageIndex) ? incoming.QqMessageIndex : null;
+        var existing = await repo.FindGroupMessageAsync(incoming.GroupId!, incoming.MessageId, stableIndex, ct);
+        if (existing is null && observedId is not null && observedId != incoming.MessageId)
+            existing = await repo.FindGroupMessageAsync(incoming.GroupId!, observedId, null, ct);
+        if (existing is not null)
+        {
+            if (!incoming.HasAtBot || existing.HasAtBot) return false;
+            if (string.IsNullOrEmpty(incoming.UserId)) incoming.UserId = existing.UserId;
+            if (await repo.MarkAtBotAsync(existing.MessageId, ct, incoming) != 1) return false;
+            incoming.Id = existing.Id;
+            incoming.CreatedAt = existing.CreatedAt;
+            if (!incoming.HasImage && existing.HasImage)
+            {
+                incoming.HasImage = true;
+                incoming.RawSegmentsJson = existing.RawSegmentsJson;
+                parsed.ImageUrls = MessageParser.ReadStoredImageUrls(existing.RawSegmentsJson).ToList();
+                parsed.HasImage = parsed.ImageUrls.Count > 0;
+            }
+            return true;
+        }
+
+        await repo.SaveMessageAsync(incoming, ct);
+        try
+        {
+            await _notificationService.NotifyNewMessageAsync(new
+            {
+                incoming.Id, incoming.ChatType, incoming.GroupId, incoming.UserId, incoming.UserName,
+                incoming.PlainText, incoming.HasImage, incoming.HasAtBot, incoming.IsBotMessage, incoming.CreatedAt
+            });
+        }
+        catch (Exception ex) { _logger.LogError(ex, "Notify new message failed"); }
+        return true;
     }
 
     private async Task HandleC2cMessageAsync(C2cMessageEvent evt, CancellationToken ct)
@@ -516,19 +407,14 @@ public class MessageEventHandler
     private Task EnqueueAiReplyAsync(ChatMessage incoming, ParsedMessage parsed, CancellationToken ct)
     {
         var batch = new ConversationReplyBatch(incoming, parsed);
-        return EnqueueAsync(incoming, token =>
-        {
-            var latest = batch.Latest;
-            return ProcessAiReplyAsync(latest.GroupId, latest.GroupId is null ? latest.UserId : null,
-                latest.UserId, latest.UserName, batch.Input, latest.MessageId, token);
-        }, ct, batch);
+        return EnqueueAsync(incoming, token => ProcessAiReplyAsync(batch, token), ct, batch);
     }
 
     private async Task EnqueueAsync(ChatMessage incoming, Func<CancellationToken, Task> work, CancellationToken ct,
         ConversationReplyBatch? replyBatch = null)
     {
         var conversation = incoming.GroupId is not null ? $"g:{incoming.GroupId}" : $"u:{incoming.UserId}";
-        // AI 回复允许合并进同会话已有的排队回复（热点群多条 @ 不再逐条串行）；
+        // 满足批次条件的补充可以合并进同一会话中尚未开始的回复。
         // 上游降级时同步缩短队龄：早点给一句诚实的提示，而不是让消息排到自然超时。
         var result = _workQueue.TryEnqueue(conversation, async token =>
         {
@@ -553,9 +439,15 @@ public class MessageEventHandler
             incoming.MessageId, "AI 繁忙，请稍后再试。", ct);
     }
 
-    private async Task ProcessAiReplyAsync(string? groupOpenId, string? userOpenId, string senderId,
-        string senderName, ParsedMessage parsed, string msgId, CancellationToken ct)
+    private async Task ProcessAiReplyAsync(ConversationReplyBatch batch, CancellationToken ct)
     {
+        var latest = batch.Latest;
+        var groupOpenId = latest.GroupId;
+        var userOpenId = groupOpenId is null ? latest.UserId : null;
+        var senderId = latest.UserId;
+        var senderName = latest.UserName;
+        var msgId = latest.MessageId;
+        var parsed = batch.LatestInput;
         // 队列令牌只负责“宿主是否还在跑”；120 秒生成期限只覆盖模型调用。
         // 生成成功后必须用一个独立的投递期限，否则截止时间一到，已经写好的回复会被丢掉。
         var hostToken = ct;
@@ -565,44 +457,50 @@ public class MessageEventHandler
         AiChatResponse response;
         var stickerChoices = StickerChoices.Empty;
         GroupStickerSelection? requestedSticker = null;
+        var clarificationOnly = false;
         var useMarkdown = groupOpenId is not null && _richUi.UseMarkdown(groupOpenId);
         try
         {
-            try { await _notificationService.NotifyAiResponseStartedAsync(groupOpenId, senderName); }
-            catch (Exception ex) { _logger.LogWarning(ex, "Notify AI start failed"); }
-            BuildContextResult context;
-            if (groupOpenId is not null)
-                context = await _contextBuilder.BuildGroupContextAsync(groupOpenId, parsed.PlainText, senderName, ct);
-            else
-                context = await _contextBuilder.BuildPrivateContextAsync(senderId, parsed.PlainText, senderName, ct);
-
-            // 只登记候选；系统词、图片和外搜齐备后的最终使用情况由执行入口记录。
-            if (AiCallScope.Current is { } callScope)
-                callScope.AutomaticMemory = context.AutomaticMemory;
-
-            var systemPrompt = context.ComposeSystemPrompt();
-            var aiConfig = context.EffectiveConfig;
-            var imageUrls = aiConfig.CapAttachedImages(parsed.ImageUrls);
-            if (useMarkdown && _stickerReplies is not null)
+            var context = groupOpenId is not null
+                ? await _contextBuilder.BuildGroupReplyContextAsync(batch, ct)
+                : await _contextBuilder.BuildPrivateContextAsync(senderId, parsed.PlainText, senderName, ct);
+            if (context.GroupReply?.Clarification is { } question)
             {
-                var choices = await _stickerReplies.ChoicesAsync(groupOpenId!, proactive: false, aiConfig, ct);
-                requestedSticker = GroupStickerReplies.RequestedOnlineSticker(parsed.PlainText, choices);
-                var suffix = GroupStickerReplies.Prompt(choices);
-                if (suffix.Length > 0)
+                RuntimeActivity.Current?.Mark("clarify");
+                response = new AiChatResponse { Content = question };
+                clarificationOnly = true;
+            }
+            else
+            {
+                try { await _notificationService.NotifyAiResponseStartedAsync(groupOpenId, senderName); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Notify AI start failed"); }
+                if (AiCallScope.Current is { } callScope)
+                    callScope.AutomaticMemory = context.AutomaticMemory;
+
+                var systemPrompt = context.ComposeSystemPrompt();
+                var aiConfig = context.EffectiveConfig;
+                var imageUrls = context.GroupReply is null
+                    ? aiConfig.CapAttachedImages(batch.Items.SelectMany(item => item.Parsed.ImageUrls).ToArray()) : [];
+                if (useMarkdown && _stickerReplies is not null)
                 {
+                    var choices = await _stickerReplies.ChoicesAsync(groupOpenId!, proactive: false, aiConfig, ct);
+                    requestedSticker = GroupStickerReplies.RequestedOnlineSticker(parsed.PlainText, choices);
+                    var suffix = GroupStickerReplies.Prompt(choices);
                     var currentSize = systemPrompt.Length + 8 + context.Messages.Sum(message => message.Content.Length + 8)
-                        + imageUrls.Count * AiRequestBudget.ImageTokens;
+                        + (context.GroupReply?.Attachments.Count ?? imageUrls.Count) * AiRequestBudget.ImageTokens;
                     var budget = AiRequestBudget.InputBudget(aiConfig.MaxTokens,
                         aiConfig.ContextWindowTokens, aiConfig.MaxInputTokens);
-                    if (currentSize + suffix.Length <= budget)
+                    if (suffix.Length > 0 && currentSize + suffix.Length <= budget)
                     {
                         systemPrompt += suffix;
                         stickerChoices = choices;
                     }
                 }
+                if (requestedSticker is not null) aiConfig = aiConfig with { WebSearchEnabled = false };
+                response = context.GroupReply is { } groupReply
+                    ? await _aiService.ChatReplyAsync(systemPrompt, context.Messages, groupReply, aiConfig, useMarkdown, ct)
+                    : await _aiService.ChatReplyAsync(systemPrompt, context.Messages, imageUrls, aiConfig, useMarkdown, ct);
             }
-            response = await _aiService.ChatReplyAsync(systemPrompt, context.Messages,
-                imageUrls, requestedSticker is null ? aiConfig : aiConfig with { WebSearchEnabled = false }, useMarkdown, ct);
         }
         catch (OperationCanceledException)
         {
@@ -653,6 +551,7 @@ public class MessageEventHandler
             _logger.LogWarning("AI reply not confirmed msg={Message} state={State}", msgId, delivery.State);
             return;
         }
+        if (clarificationOnly) return;
         try
         {
             await _notificationService.NotifyAiResponseCompletedAsync(new

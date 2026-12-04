@@ -82,6 +82,7 @@ public class AppDbContext : DbContext
             e.HasKey(r => r.Id);
             e.HasIndex(r => new { r.IsProactive, r.GroupId, r.CreatedAt });
             e.HasIndex(r => new { r.PlatformMessageId, r.GroupId });
+            e.HasIndex(r => new { r.GroupId, r.ReplyToMessageId });
         });
         modelBuilder.Entity<ActiveMessageAttempt>(e =>
         {
@@ -95,6 +96,9 @@ public class AppDbContext : DbContext
             e.HasIndex(x => new { x.ChatType, x.GroupId, x.CreatedAt });
             e.HasIndex(x => new { x.ChatType, x.UserId, x.CreatedAt });
             e.HasIndex(x => x.MessageId).IsUnique().HasFilter("\"MessageId\" <> ''");
+            e.HasIndex(x => new { x.GroupId, x.QqMessageIndex }).HasFilter("\"QqMessageIndex\" IS NOT NULL");
+            e.HasIndex(x => new { x.GroupId, x.UserId, x.CreatedAt, x.Id })
+                .HasFilter("\"ChatType\" = 0 AND NOT \"IsBotMessage\"");
             // 留痕去重只需发送标识及消息分类，不应逐条回表读取原始消息大字段。
             e.HasIndex(x => new { x.MessageId, x.GroupId, x.ChatType, x.Id, x.IsBotMessage, x.IsProactive })
                 .HasDatabaseName("IX_ChatMessages_Timeline_Link")
@@ -924,6 +928,8 @@ public class AppDbContext : DbContext
         foreach (var sql in new[]
         {
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"AiOperationId\" TEXT",
+            "ALTER TABLE \"ChatMessages\" ADD COLUMN \"QqMessageIndex\" TEXT",
+            "ALTER TABLE \"ChatMessages\" ADD COLUMN \"QuotedContextJson\" TEXT",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"GroupMemoryInjectionEnabled\" INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE \"OutgoingReplies\" ADD COLUMN \"AiOperationId\" TEXT",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"ContextWindowTokens\" INTEGER NOT NULL DEFAULT 32768",
@@ -954,11 +960,17 @@ public class AppDbContext : DbContext
             CREATE INDEX IF NOT EXISTS "IX_AiCallRecords_GroupId_StartedAt" ON "AiCallRecords" ("GroupId", "StartedAt");
             CREATE INDEX IF NOT EXISTS "IX_ChatMessages_Time_Id" ON "ChatMessages" ("CreatedAt", "Id");
             CREATE INDEX IF NOT EXISTS "IX_ChatMessages_Operation" ON "ChatMessages" ("AiOperationId");
+            CREATE INDEX IF NOT EXISTS "IX_ChatMessages_GroupId_QqMessageIndex"
+                ON "ChatMessages" ("GroupId", "QqMessageIndex") WHERE "QqMessageIndex" IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS "IX_ChatMessages_GroupId_UserId_CreatedAt_Id"
+                ON "ChatMessages" ("GroupId", "UserId", "CreatedAt", "Id") WHERE "ChatType" = 0 AND NOT "IsBotMessage";
             CREATE INDEX IF NOT EXISTS "IX_ChatMessages_Proactive_Group_Time"
                 ON "ChatMessages" ("IsProactive", "GroupId", "CreatedAt");
             CREATE INDEX IF NOT EXISTS "IX_ChatMessages_AiModel_Time"
                 ON "ChatMessages" ("AiModelUsed", "CreatedAt") WHERE "AiModelUsed" IS NOT NULL;
             CREATE INDEX IF NOT EXISTS "IX_OutgoingReplies_Operation" ON "OutgoingReplies" ("AiOperationId");
+            CREATE INDEX IF NOT EXISTS "IX_OutgoingReplies_GroupId_ReplyToMessageId"
+                ON "OutgoingReplies" ("GroupId", "ReplyToMessageId");
             CREATE INDEX IF NOT EXISTS "IX_OutgoingReplies_Model_Operation"
                 ON "OutgoingReplies" ("Model", "AiOperationId");
             """, ct);

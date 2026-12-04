@@ -16,6 +16,14 @@ public interface IQqBotApiService
     /// <summary>发送群富消息（文本 / markdown / markdown+按钮 / 引用回复），由 msg 决定 msg_type。返回平台分配的消息 id（用于撤回）。</summary>
     Task<string?> SendGroupRichAsync(string groupOpenId, OutboundMessage msg, CancellationToken ct = default);
 
+    async Task<QqMessageReceipt> SendGroupMessageWithReceiptAsync(
+        string groupOpenId, string content, string? msgId, int? msgSeq, CancellationToken ct = default) =>
+        new(await SendGroupMessageAsync(groupOpenId, content, msgId, msgSeq, ct));
+
+    async Task<QqMessageReceipt> SendGroupRichWithReceiptAsync(
+        string groupOpenId, OutboundMessage msg, CancellationToken ct = default) =>
+        new(await SendGroupRichAsync(groupOpenId, msg, ct));
+
     /// <summary>发送单聊富消息。返回平台分配的消息 id（用于撤回）。</summary>
     Task<string?> SendPrivateRichAsync(string userOpenId, OutboundMessage msg, CancellationToken ct = default);
 
@@ -30,3 +38,5 @@ public interface IQqBotApiService
 
     Task<string?> UploadMediaAsync(string groupOpenId, int fileType, string url, CancellationToken ct = default);
 }
+
+public readonly record struct QqMessageReceipt(string? MessageId, string? ReferenceIndex = null);

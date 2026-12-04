@@ -4,6 +4,8 @@ public class ChatMessage
 {
     public long Id { get; set; }
     public string MessageId { get; set; } = string.Empty;
+    public string? QqMessageIndex { get; set; }
+    public string? QuotedContextJson { get; set; }
     public int ChatType { get; set; }
     public string? GroupId { get; set; }
     public string UserId { get; set; } = string.Empty;

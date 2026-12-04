@@ -12,7 +12,7 @@ flowchart TD
     Reply --> AI[AiChatService / StructuredAiService]
     Proactive --> AI
     AI --> Executor[AiModelExecutor + IChatClient 管线]
-    Executor --> Providers[OpenAI 兼容 / Gemini 原生适配器]
+    Executor --> Providers[Chat Completions / OpenAI Responses / Gemini 原生适配器]
     Reply --> Dispatcher[ReplyDispatcher]
     Proactive --> Dispatcher
     Dispatcher --> Ledger[SQLite 发送意图、配额与投递回执]
@@ -30,6 +30,12 @@ flowchart TD
 现有 HTTP 序列化保留在 Infrastructure 的自定义适配器中，避免 SDK 丢失中转站搜索参数。每次调用绑定一份配置快照，不通过修改共享鉴权头实现模型切换；进行中的请求使用原快照，下一轮读取新配置。普通聊天、图片字节、JSON mode、厂商搜索参数、模型用量及 Gemini 截断原因均经过映射。
 
 当前传输保持非流式行为，`IChatClient` 的流式入口返回一次完整更新。严格 JSON Schema、本地函数调用、URI 多模态内容和服务端有状态会话需要另行适配，当前会明确拒绝，避免静默忽略。接入 `IChatClient` 不代表所有 Provider 拥有相同能力。
+
+**群聊 @ 上下文。** 处理时优先采用 QQ 事件携带的引用正文和图片。只有索引时，在该群已保存的消息和 Bot 回执中查找。短追问优先沿用同一成员最近的发言与已投递答复，围观并记录模式也可补入唯一可确定的近期群聊消息或图片。仍有歧义时，Mutter 直接请发言者引用或重发原消息。普通群消息的采集范围由群设置决定，引用快照随本次 @ 保留。模型按上下文内的编号区分同名成员，图片只在成功附带后标注来源。 [QQ 群 @ 事件文档](https://bot.qq.com/wiki/develop/api-v2/autogen/event/group_at_message_create.html)
+
+群里独立排队的 @ 都保留各自的回复目标。同一成员在同一引用下明确补充时，尚未开始的请求可以合并。去重使用 QQ 消息 ID 或稳定消息索引。
+
+**模型内建搜索。** OpenAI 直连的 GPT-6.1 Terra 等模型通过 `/responses` 调用 `web_search`，专用模型 `gpt-5-search-api` 通过 `/chat/completions` 提交 `web_search_options`。在面板「AI 设置 → 检测联网搜索」中以所选连接、模型和凭据实测。Responses 探测强制执行工具，要求答复含已完成的 `web_search_call` 和结构化网页来源。文字验证通过后再用随机图片测试图文联网。点选「OpenAI Responses 网页搜索」后，正式请求沿用同一端点和工具，普通回复按需搜索，明确要求核实的调用强制搜索。中转站需要暴露 `/responses` 并返回相应证据。中转站仅兼容聊天接口时，可在「优先检索通道」配置独立搜索服务。 [OpenAI 网页搜索文档](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 **独立搜索服务（外搜）。** 在服务商内建联网之外提供一条自检索通道：先按检索词请求独立搜索服务，把清洗后的资料以纯文本注入对话，再以「不检索」姿态发给模型。它不依赖模型服务商的搜索能力，任何 OpenAI 兼容端点（含中转站，以及 DeepSeek 等没有内建搜索的服务）都能用。Provider 现有六种：SearXNG（免 Key，实例必须在 settings.yml 的 search.formats 开启 json，403 且响应体提到 JSON 时会给出该修复提示）、Tavily、博查、Brave、DeepSeek 搜索（需 API Key；BaseUrl 留空时使用官方默认端点，填了则覆盖，DeepSeek 的站点根/`/v1`/完整端点都会补全到 `/v1/tools/search`），以及「自定义（JSON API）」——填完整端点，按 POST `{"query","count"}` → `{"results":[{"title","url","snippet"}]}` 的固定契约解析（兼容 name/link/summary/content/description 别名），Key 选填、填了以 Bearer 发送；契约之外的返回结构需要一层兼容网关。SearXNG 必填实例地址，自定义通道必填端点。生效条件是双开关：AI 全局 `WebSearchEnabled` 与外搜卡片自身 `Enabled` 同时为真，且通过 `ExternalSearchConfig.IsConfigured` 完整性检查；卡片默认关闭，升级后未配置的行为零变化。安全边界：面板 Key 默认打码回显（提交打码值视为未修改）；只有用户点击小眼睛时才由已鉴权的按需接口返回对应已保存明文，收起立即恢复掩码，查看不落库、不进日志，普通配置读取仍只返回掩码。实例地址只接受 http/https，条数与超时按 `ExternalSearchConfig.Normalized` 钳制，Provider id 走白名单；日志与自检用的公开描述只含服务商与开关位，不含 Key 与地址。
 

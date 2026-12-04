@@ -7,6 +7,7 @@ public class ParsedMessage
     public bool HasAtBot { get; set; }
     public List<string> ImageUrls { get; set; } = new();
     public StickerAttachment? Sticker { get; set; }
+    public GroupMessageQuote? Quote { get; set; }
     public string RawSegmentsJson { get; set; } = string.Empty;
 }
 
