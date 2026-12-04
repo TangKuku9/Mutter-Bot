@@ -32,14 +32,15 @@
           <template #header>
             <div class="card-head">
               <b>运行状态</b>
-              <el-button size="small" text @click="loadStatus">刷新</el-button>
+              <el-button size="small" text @click="refreshBotStatus()">刷新</el-button>
             </div>
           </template>
           <el-descriptions :column="singleColumn ? 1 : 2" border>
-            <el-descriptions-item label="连接状态">
-              <el-tag :type="status.isConnected ? 'success' : 'danger'" size="small" effect="plain">
-                {{ status.isConnected ? '已连接' : '未连接' }}
-              </el-tag>
+            <el-descriptions-item label="管理面板">
+              <el-tag :type="panelAvailability.type" size="small" effect="plain">{{ panelAvailability.text }}</el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="机器人">
+              <el-tag :type="botReadiness.type" size="small" effect="plain">{{ botReadiness.text }}</el-tag>
             </el-descriptions-item>
             <el-descriptions-item label="运行时长">{{ status.uptime || '-' }}</el-descriptions-item>
             <el-descriptions-item label="服务版本">{{ status.version || '-' }}</el-descriptions-item>
@@ -326,7 +327,7 @@ import { ArrowRight, ChatDotRound, Download, Opportunity, Picture, User, Search,
 import { appVersion as version } from '../version'
 import { panelSettings, colorPresets, resetPanelSettings } from '../panelSettings'
 import api from '../api'
-import { botStatus } from '../botStatus'
+import { botReadiness, botStatus, panelAvailability, refreshBotStatus } from '../botStatus'
 import { useMediaQuery } from '../useMediaQuery'
 
 const singleColumn = useMediaQuery('(max-width: 600px)')
@@ -366,16 +367,6 @@ const features = [
 const isActiveColor = (value) => panelSettings.primaryColor.toLowerCase() === value.toLowerCase()
 
 const status = computed(() => botStatus.data)
-
-const loadStatus = async () => {
-  try {
-    const { data } = await api.get('/status')
-    botStatus.data = data
-    botStatus.stale = false
-  } catch {
-    // 网络异常时保留占位符，不打断关于页展示
-  }
-}
 
 const openLink = (url) => window.open(url, '_blank', 'noopener,noreferrer')
 

@@ -358,20 +358,17 @@ public class MessageEventHandler
             CreatedAt = DateTime.UtcNow
         };
 
-        // 私聊没有“重复事件由 reprocessAsAt 补标记”的分支，同样只在真正入库后推送。
-        if (await SaveIncomingAsync(chatMsg, ct))
+        if (!await SaveIncomingAsync(chatMsg, ct)) return;
+        try
         {
-            try
+            await _notificationService.NotifyNewMessageAsync(new
             {
-                await _notificationService.NotifyNewMessageAsync(new
-                {
-                    chatMsg.Id, chatMsg.ChatType, chatMsg.GroupId, chatMsg.UserId,
-                    chatMsg.UserName, chatMsg.PlainText, chatMsg.HasImage,
-                    chatMsg.HasAtBot, chatMsg.IsBotMessage, chatMsg.CreatedAt
-                });
-            }
-            catch (Exception ex) { _logger.LogError(ex, "Notify new message failed"); }
+                chatMsg.Id, chatMsg.ChatType, chatMsg.GroupId, chatMsg.UserId,
+                chatMsg.UserName, chatMsg.PlainText, chatMsg.HasImage,
+                chatMsg.HasAtBot, chatMsg.IsBotMessage, chatMsg.CreatedAt
+            });
         }
+        catch (Exception ex) { _logger.LogError(ex, "Notify new message failed"); }
 
         _logger.LogDebug("Message queued: MsgId={MessageId}, Type={MessageType}, User={UserName}",
             evt.Id, "private", senderName);
@@ -518,12 +515,17 @@ public class MessageEventHandler
         catch (Exception ex)
         {
             _logger.LogError(ex, "AI generation failed");
-            var error = ex is AiInputTooLargeException ? ex.Message : "AI 处理失败，请稍后再试。";
+            var (error, detail) = ex switch
+            {
+                AiInputTooLargeException => (ex.Message, ex.Message),
+                AiRequestException { StatusCode: 429 } => ("AI 服务暂时限流，请稍后再试。", "模型限流（HTTP 429）"),
+                _ => ("AI 处理失败，请稍后再试。", "模型生成失败")
+            };
             // 生成已经失败，不能再让生成期限决定错误提示发不发得出去。
             using var errorDeadline = CancellationTokenSource.CreateLinkedTokenSource(hostToken);
             errorDeadline.CancelAfter(TimeSpan.FromSeconds(10));
             await SendReplyAsync(groupOpenId, userOpenId, msgId, error, errorDeadline.Token);
-            RuntimeActivity.Current?.Outcome("failed", ex is AiInputTooLargeException ? ex.Message : "模型生成失败");
+            RuntimeActivity.Current?.Outcome("failed", detail);
             return;
         }
 

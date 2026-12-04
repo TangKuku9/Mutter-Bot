@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Mutter.Core.Interfaces;
@@ -18,8 +15,6 @@ public sealed class ReplyDispatcher(
     IOutgoingReplyStore store, IServiceScopeFactory scopes, TimeProvider clock,
     RichUiCapability richUi, ILogger<ReplyDispatcher> logger, GroupStickerReplies? stickerReplies = null)
 {
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _recent = new();
-
     public async Task<DeliveryResult> SendAsync(OutgoingReply reply, bool allowActive, CancellationToken ct = default,
         SearchReplyMarkdown? searchMarkdown = null, GroupStickerSelection? stickerSelection = null)
     {
@@ -66,28 +61,9 @@ public sealed class ReplyDispatcher(
                 searchMarkdown = sticker.Message;
             }
         }
-        var conversation = reply.GroupId is null ? $"u:{reply.PeerUserId}" : $"g:{reply.GroupId}";
-        if (reply.GroupId is not null && reply.ReplyToMessageId is { } target)
-            conversation += $":{target}";
-        var dedupContent = searchMarkdown?.Image is { } image ? $"{reply.Content}\0{image}" : reply.Content;
-        var fingerprint = $"{conversation}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dedupContent)))}";
-        DeliveryResult result;
-        if (limits?.IsQuietNow(clock.GetUtcNow().UtcDateTime) == true)
-            result = new DeliveryResult(DeliveryStates.Skipped, Detail: ProactiveOutcomes.SkippedQuietHours);
-        else if (!reply.IsProactive && _recent.TryGetValue(fingerprint, out var last)
-            && clock.GetUtcNow() - last < TimeSpan.FromSeconds(8))
-            result = new DeliveryResult(DeliveryStates.Skipped, Detail: ProactiveOutcomes.SkippedDuplicate);
-        else
-        {
-            result = await SendCoreAsync(reply, allowActive, searchMarkdown, ct);
-            if (result.Sent)
-            {
-                _recent[fingerprint] = clock.GetUtcNow();
-                if (_recent.Count > 512)
-                    foreach (var item in _recent.Where(p => clock.GetUtcNow() - p.Value > TimeSpan.FromSeconds(8)))
-                        _recent.TryRemove(item.Key, out _);
-            }
-        }
+        var result = limits?.IsQuietNow(clock.GetUtcNow().UtcDateTime) == true
+            ? new DeliveryResult(DeliveryStates.Skipped, Detail: ProactiveOutcomes.SkippedQuietHours)
+            : await SendCoreAsync(reply, allowActive, searchMarkdown, ct);
 
         // 取消/超时可能发生在平台已接受之后，记账使用独立的有限截止时间。
         using var completionDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));

@@ -58,7 +58,7 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
         PropertyNamingPolicy = null
     };
 
-    private bool _isConnected;
+    private volatile bool _isConnected;
     public bool IsConnected
     {
         get => _isConnected;

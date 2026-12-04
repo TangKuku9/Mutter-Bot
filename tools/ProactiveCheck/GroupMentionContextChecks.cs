@@ -211,6 +211,39 @@ internal static partial class RuntimeChecks
             "equal display text from two distinct stored rows must survive the history boundary");
     }
 
+    private static async Task RepliesBySourceAsync()
+    {
+        foreach (var isPrivate in new[] { false, true })
+        {
+            await using var env = await TestEnvironment.CreateAsync();
+            var handler = env.Services.GetRequiredService<MessageEventHandler>();
+            var queue = env.Services.GetRequiredService<ConversationWorkQueue>();
+            QqDispatch Input(string id, string text) => isPrivate
+                ? new("C2C_MESSAGE_CREATE", id, 1, JsonSerializer.SerializeToElement(new C2cMessageEvent
+                {
+                    Id = id, Content = text, Author = new() { UserOpenid = "USER" }
+                }))
+                : MentionEvent(id, "USER", "合成用户", text);
+
+            var first = Input("source-one", "蓝湾展览什么时候开门？");
+            await handler.HandleDispatchAsync(first);
+            await handler.HandleDispatchAsync(first);
+            if (isPrivate) queue.TryEnqueue("u:USER", _ => Task.CompletedTask);
+            await handler.HandleDispatchAsync(Input("source-two", "蓝湾展览什么时候开门？"));
+            if (isPrivate) queue.TryEnqueue("u:USER", _ => Task.CompletedTask);
+            await handler.HandleDispatchAsync(Input("source-three", "红桥影院什么时候开门？"));
+            await DrainMentionQueueAsync(queue);
+
+            using var scope = env.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var replies = await db.OutgoingReplies.OrderBy(r => r.ReplyToMessageId).ToListAsync();
+            Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 3
+                && replies.Select(r => r.ReplyToMessageId).SequenceEqual(["source-one", "source-three", "source-two"])
+                && replies.All(r => r is { Content: "合成回复", State: DeliveryStates.Sent }),
+                "equal questions with different IDs and equal answers all get deliveries; a repeated ID is handled once");
+        }
+    }
+
     private static QqDispatch MentionEvent(string id, string member, string nickname, string text, string? index = null,
         string? reference = null, List<MessageElement?>? elements = null) =>
         new("GROUP_AT_MESSAGE_CREATE", id, 1, JsonSerializer.SerializeToElement(new GroupMessageEvent

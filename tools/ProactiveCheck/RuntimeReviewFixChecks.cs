@@ -1,5 +1,11 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Mutter.Core.Configuration;
+using Mutter.Core.EventHandlers;
 using Mutter.Core.Interfaces;
 using Mutter.Core.Models.Config;
 using Mutter.Core.Models.QQOfficial;
@@ -20,6 +27,117 @@ using Mutter.Web.Models;
 
 internal static partial class RuntimeChecks
 {
+    private static async Task GatewayStartupAsync()
+    {
+        await using var env = await TestEnvironment.CreateAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var firstRequest = Signal();
+        var times = new ConcurrentQueue<long>();
+        using var tokenClient = new HttpClient(new FakeHttp
+        {
+            Handler = (_, _, _) =>
+            {
+                times.Enqueue(Stopwatch.GetTimestamp());
+                firstRequest.TrySetResult();
+                return Task.FromResult(times.Count switch
+                {
+                    1 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+                    2 => new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { code = 100001 }) },
+                    _ => new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new { access_token = "synthetic", expires_in = "7200" })
+                    }
+                });
+            }
+        });
+        var settings = Options.Create(new MutterOptions { ApiBaseUrl = "https://synthetic.invalid" });
+        var tokens = new AccessTokenManager(tokenClient, settings, NullLogger<AccessTokenManager>.Instance);
+        var gateway = new StartupGateway();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddControllers().AddApplicationPart(typeof(StatusController).Assembly);
+        builder.Services.AddSingleton<IQqGatewayConnection>(gateway);
+        builder.Services.AddSingleton<IQqBotApiService>(env.Api);
+        builder.Services.AddHostedService(_ => new GatewayHostedService(tokens, gateway, env.Api,
+            env.Services.GetRequiredService<MessageEventHandler>(), new FakeNotifications(),
+            NullLogger<GatewayHostedService>.Instance));
+        await using var app = builder.Build();
+        app.MapControllers();
+        await app.StartAsync(deadline.Token);
+
+        using var panel = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        // Host 与实际监听端口不同，状态必须报告服务端接收请求的端口。
+        panel.DefaultRequestHeaders.Host = "localhost:1234";
+        await firstRequest.Task.WaitAsync(deadline.Token);
+        var starting = await panel.GetFromJsonAsync<BotStatusDto>("/api/status", deadline.Token);
+        Require(starting is { PanelOnline: true, IsConnected: false } && starting.WebPanelPort == panel.BaseAddress.Port,
+            "status stays available during token failures and reports the bound port");
+        await gateway.ConnectStarted.Task.WaitAsync(deadline.Token);
+        var attempts = times.ToArray();
+        Require(attempts.Length == 3 && Stopwatch.GetElapsedTime(attempts[0], attempts[1]) >= TimeSpan.FromMilliseconds(850)
+            && Stopwatch.GetElapsedTime(attempts[1], attempts[2]) >= TimeSpan.FromMilliseconds(1850),
+            "gateway startup reaches connect after paced HTTP and business rate-limit retries");
+        Require(await tokens.GetTokenAsync(deadline.Token) == "synthetic" && times.Count == 3,
+            "gateway startup keeps the token in the shared cache");
+        gateway.SetReady(true);
+        Require(await panel.GetFromJsonAsync<BotStatusDto>("/api/status", deadline.Token) is { PanelOnline: true, IsConnected: true },
+            "gateway readiness changes independently of panel availability");
+        await app.StopAsync(deadline.Token);
+    }
+
+    private static async Task GatewayTokenRetryBoundariesAsync()
+    {
+        var settings = Options.Create(new MutterOptions { ApiBaseUrl = "https://synthetic.invalid" });
+        var http = new FakeHttp
+        {
+            Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = JsonContent.Create(new { code = 100016 }) })
+        };
+        using var client = new HttpClient(http);
+        var tokens = new AccessTokenManager(client, settings, NullLogger<AccessTokenManager>.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Require(await CaptureAsync(() => tokens.InitializeAsync(deadline.Token)) is InvalidOperationException ex
+            && ex.Message.Contains("100016") && http.Requests.Count == 1, "invalid credentials are reported after one attempt");
+
+        var requested = Signal();
+        http.Handler = (_, _, _) =>
+        {
+            requested.TrySetResult();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        };
+        using var stopping = new CancellationTokenSource();
+        var initialize = tokens.InitializeAsync(stopping.Token);
+        await requested.Task.WaitAsync(deadline.Token);
+        stopping.Cancel();
+        Require(await CaptureAsync(() => initialize.WaitAsync(deadline.Token)) is OperationCanceledException
+            && http.Requests.Count == 2, "stopping during backoff cancels startup without another request");
+    }
+
+    private sealed class StartupGateway : IQqGatewayConnection
+    {
+        public bool IsConnected { get; private set; }
+        public IReadOnlyDictionary<string, long> EventCounts { get; } = new Dictionary<string, long>();
+        public TaskCompletionSource ConnectStarted { get; } = Signal();
+        public event EventHandler<bool>? ConnectionStateChanged;
+        public event Func<QqDispatch, CancellationToken, Task>? DispatchReceived { add { } remove { } }
+        public Task ConnectAsync(CancellationToken ct = default)
+        {
+            ConnectStarted.SetResult();
+            return Task.CompletedTask;
+        }
+        public Task DisconnectAsync(CancellationToken ct = default)
+        {
+            SetReady(false);
+            return Task.CompletedTask;
+        }
+        public void SetReady(bool ready)
+        {
+            IsConnected = ready;
+            ConnectionStateChanged?.Invoke(this, ready);
+        }
+    }
+
     private static async Task GatewayHandoffAsync()
     {
         // 直接走真实入队和派发方法，只替换网络接入；不连接 QQ。

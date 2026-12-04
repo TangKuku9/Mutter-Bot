@@ -70,6 +70,7 @@ public sealed class AiCallScope : IDisposable
     public AutomaticMemoryRecall AutomaticMemory { get; set; } = AutomaticMemoryRecall.Empty;
     public string Stage { get; set; } = "generate";
     public int Attempts => _root._attempts;
+    public bool HasAttemptsRemaining => Volatile.Read(ref _root._attempts) < _root._maxAttempts;
 
     public void BeginAttempt()
     {

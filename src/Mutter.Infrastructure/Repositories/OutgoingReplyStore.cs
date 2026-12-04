@@ -23,6 +23,11 @@ public sealed class OutgoingReplyStore(IServiceScopeFactory scopes, TimeProvider
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             if (await db.OutgoingReplies.AnyAsync(r => r.Id == reply.Id, ct))
                 return ProactiveOutcomes.SkippedDuplicate;
+            // 同一条用户消息只预留一次直接回复。主动发言可借用该被动槽位，由自身配额约束。
+            if (!reply.IsProactive && reply.ReplyToMessageId is { Length: > 0 } sourceId
+                && await db.OutgoingReplies.AnyAsync(r => !r.IsProactive && r.GroupId == reply.GroupId
+                    && r.PeerUserId == reply.PeerUserId && r.ReplyToMessageId == sourceId, ct))
+                return ProactiveOutcomes.SkippedDuplicate;
             if (reply.IsProactive && limits is not null)
             {
                 var blocked = await BlockReasonAsync(db, reply.GroupId!, limits, ct);

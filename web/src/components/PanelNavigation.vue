@@ -20,24 +20,21 @@
       </section>
     </nav>
     <div class="panel-sidebar-footer">
-      <div class="panel-connection"><span class="connection-dot" :class="connectionState" aria-hidden="true"></span><span>{{ connectionText }}</span></div>
+      <div class="panel-connection"><span class="connection-dot" :class="botReadiness.state" aria-hidden="true"></span><span>机器人{{ botReadiness.text }}</span></div>
       <router-link to="/about" class="panel-version">Mutter <span>v{{ appVersion }}</span></router-link>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { Odometer, ChatDotRound, DataLine, Setting, User, ChatLineSquare, Document, Postcard, ChatDotSquare, InfoFilled, Close, Collection, Picture } from '@element-plus/icons-vue'
 import { panelSections } from '../panelNavigation'
-import { botStatus } from '../botStatus'
+import { botReadiness } from '../botStatus'
 import { appVersion } from '../version'
 
 defineProps({ dismissible: Boolean })
 defineEmits(['close'])
 const route = useRoute()
 const icons = { Odometer, ChatDotRound, DataLine, Setting, User, ChatLineSquare, Document, Postcard, ChatDotSquare, InfoFilled, Collection, Picture }
-const connectionState = computed(() => botStatus.stale ? 'unknown' : botStatus.data.isConnected ? 'online' : 'offline')
-const connectionText = computed(() => botStatus.stale ? '状态待更新' : botStatus.data.isConnected ? 'QQ 网关已连接' : 'QQ 网关未连接')
 </script>

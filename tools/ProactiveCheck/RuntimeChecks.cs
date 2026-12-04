@@ -46,8 +46,10 @@ internal static partial class RuntimeChecks
             ("群 @ 引用索引、旧库、跨群隔离与缺引用澄清", GroupMentionQuoteHistoryAsync),
             ("群 @ 短追问、同名成员、历史图片与记忆主题", GroupMentionFollowUpsAsync),
             ("群 @ 历史保留文字相同的独立消息", GroupMentionRepeatedHistoryAsync),
+            ("群 @ 与私聊各自按来源消息投递相同回复", RepliesBySourceAsync),
             ("过期任务领取与满队列合并", CoalescingAdmissionAsync),
             ("协议回退健康判定与 Retry-After 两种格式", UpstreamTransportHealthAsync),
+            ("前台模型限流重试、生成预算与取消", ForegroundRateLimitRetryAsync),
             ("主动评估冷却探测与无前台流量恢复", ProactiveRecoveryAsync),
             ("单次尝试预算与健康上报", AttemptBudgetAsync),
             ("模型协议、结构化用量与错误重试政策", ModelContractsAsync),
@@ -112,6 +114,8 @@ internal static partial class RuntimeChecks
             ("运行账本保留策略与累计统计事务", RetentionAsync),
             ("空回执归档幂等与决策阶段计数兼容", ReviewBoundariesAsync),
             ("网关重连缓冲、恢复序号与关闭排空", GatewayHandoffAsync),
+            ("QQ 启动退避、面板可用性与实际监听端口", GatewayStartupAsync),
+            ("QQ 令牌凭据错误与退避期间取消", GatewayTokenRetryBoundariesAsync),
             ("真实宿主停机关闭入口与排空", HostShutdownAsync),
             ("新装预算默认值与旧配置保留", BudgetDefaultsAsync),
             ("高负载运行列表保留正在执行任务", RuntimeTaskOrderingAsync)
@@ -551,7 +555,7 @@ internal static partial class RuntimeChecks
 
     private static OutgoingReply Reply(string group = "GROUP", bool proactive = false) => new()
     {
-        GroupId = group, BotId = "BOT", ReplyToMessageId = "synthetic-message", Content = "合成回复",
+        GroupId = group, BotId = "BOT", ReplyToMessageId = $"synthetic-{Guid.NewGuid():N}", Content = "合成回复",
         IsProactive = proactive, Model = "synthetic-model", PromptTokens = 11, CompletionTokens = 7
     };
 
@@ -560,8 +564,15 @@ internal static partial class RuntimeChecks
         await using var env = await TestEnvironment.CreateAsync();
         var dispatcher = env.Services.GetRequiredService<ReplyDispatcher>();
         env.Api.Passive = _ => throw new HttpRequestException("synthetic lost receipt");
-        var unknown = await dispatcher.SendAsync(Reply(), true);
+        var original = Reply();
+        var unknown = await dispatcher.SendAsync(original, true);
         Require(unknown.State == DeliveryStates.Unknown && env.Api.ActiveCalls == 0, "uncertain passive result must not fall back");
+        var replay = Reply();
+        replay.ReplyToMessageId = original.ReplyToMessageId;
+        replay.Content = "新的模型输出";
+        var duplicate = await dispatcher.SendAsync(replay, true);
+        Require(duplicate.Detail == ProactiveOutcomes.SkippedDuplicate && env.Api.PassiveCalls == 1,
+            "the same source must not send again after losing its receipt, even if the regenerated text differs");
         using (var scope = env.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

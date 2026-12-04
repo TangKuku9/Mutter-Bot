@@ -264,7 +264,7 @@ public sealed class MainTuiApp
             "Mutter\n\n" +
             "基于 .NET 10 + Terminal.Gui\n" +
             "QQ 官方 API + WebSocket Gateway\n\n" +
-            "Web 面板: http://localhost:5188",
+            $"Web 面板: {_serviceManager.WebPanelAddresses}",
             "确定");
     }
 }

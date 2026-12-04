@@ -44,15 +44,10 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
             "AI 请求 transport={Transport} images={Images} search={Search} url={Url}",
             transport, imageCount, searchShape ?? "off", url);
 
-        using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url);
-        if (config.ApiKey.Length > 0) httpRequest.Headers.Add("Authorization", $"Bearer {config.ApiKey}");
-        httpRequest.Content = JsonContent.Create(requestBody);
-
         HttpResponseMessage response;
         try
         {
-            AiCallScope.Current?.BeginAttempt();
-            response = await SendWithBudgetAsync(httpRequest, config, transport, searchShape is not null, ct);
+            response = await SendModelAsync(url, requestBody, config, transport, searchShape is not null, ct);
         }
         catch (HttpRequestException ex)
         {
@@ -132,28 +127,17 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
         Dictionary<string, object> requestBody, AiConfig config, CancellationToken ct)
     {
         string? lastError = null;
+        var search = requestBody.ContainsKey("tools");
         foreach (var url in WebSearchProbe.GeminiUrlCandidates(config.ApiBaseUrl, config.ModelName))
         {
-            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url);
-            // 本地无认证代理可以留空 Key：不要发送空的 x-goog-api-key / Bearer。
-            if (config.ApiKey.Length > 0)
-            {
-                httpRequest.Headers.Add("x-goog-api-key", config.ApiKey);
-                // Google 官方 Key 认 x-goog-api-key；中转通常认 Bearer。Key 不是 AIza 开头时两个都带，无害。
-                if (!config.ApiKey.StartsWith("AIza", StringComparison.Ordinal))
-                    httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiKey);
-            }
-            httpRequest.Content = JsonContent.Create(requestBody);
-
             _logger.LogInformation(
                 "AI 请求 transport=gemini search={Search} url={Url}",
-                requestBody.ContainsKey("tools") ? "on" : "off", url);
+                search ? "on" : "off", url);
 
             HttpResponseMessage response;
             try
             {
-                AiCallScope.Current?.BeginAttempt();
-                response = await SendWithBudgetAsync(httpRequest, config, "gemini", requestBody.ContainsKey("tools"), ct);
+                response = await SendModelAsync(url, requestBody, config, "gemini", search, ct);
             }
             catch (HttpRequestException ex)
             {
@@ -209,7 +193,7 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
                 {
                     Content = CjkTextFixer.Cleanse(rawContent),
                     RawContent = rawContent,
-                    GroundedUrls = requestBody.ContainsKey("tools") ? WebSearchProbe.ReadGroundedUrls(json, gemini: true) : [],
+                    GroundedUrls = search ? WebSearchProbe.ReadGroundedUrls(json, gemini: true) : [],
                     Model = config.ModelName,
                     FinishReason = finishReason,
                     PromptTokens = promptTokens,
@@ -219,6 +203,45 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
         }
 
         throw new AiRequestException(404, $"未找到 Gemini 原生端点：{lastError}");
+    }
+
+    private async Task<HttpResponseMessage> SendModelAsync(string url, Dictionary<string, object> body, AiConfig config,
+        string transport, bool search, CancellationToken ct)
+    {
+        var scope = AiCallScope.Current;
+        var response = await SendAttemptAsync();
+        if (response.StatusCode != HttpStatusCode.TooManyRequests
+            || scope is not { Purpose: "reply" or "chat", HasAttemptsRemaining: true })
+            return response;
+
+        var delay = ReadRetryAfter(response) ?? TimeSpan.FromSeconds(1);
+        if (delay < TimeSpan.Zero) delay = TimeSpan.Zero;
+        if (delay >= scope.Remaining) return response;
+
+        response.Dispose();
+        _logger.LogInformation("AI 上游限流，等待 {DelayMs}ms 后重试一次 model={Model}",
+            delay.TotalMilliseconds, config.ModelName);
+        await Task.Delay(delay, ct);
+        return await SendAttemptAsync();
+
+        async Task<HttpResponseMessage> SendAttemptAsync()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body) };
+            if (config.ApiKey.Length > 0)
+            {
+                if (transport == "gemini") request.Headers.Add("x-goog-api-key", config.ApiKey);
+                if (transport != "gemini" || !config.ApiKey.StartsWith("AIza", StringComparison.Ordinal))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiKey);
+            }
+            scope?.BeginAttempt();
+            return await SendWithBudgetAsync(request, config, transport, search, ct);
+        }
+    }
+
+    private TimeSpan? ReadRetryAfter(HttpResponseMessage response)
+    {
+        var retry = response.Headers.RetryAfter;
+        return retry?.Delta ?? (retry?.Date is { } date ? date - (clock ?? TimeProvider.System).GetUtcNow() : null);
     }
 
     /// <summary>
@@ -255,11 +278,8 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
             else if (response.StatusCode == HttpStatusCode.RequestTimeout
                 || response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
             {
-                var retry = response.Headers.RetryAfter;
-                var retryAfter = retry?.Delta
-                    ?? (retry?.Date is { } date ? date - (clock ?? TimeProvider.System).GetUtcNow() : (TimeSpan?)null);
                 health?.Record(false, ElapsedMs(), (int)response.StatusCode,
-                    retryAfter: retryAfter);
+                    retryAfter: ReadRetryAfter(response));
             }
             return response;
         }

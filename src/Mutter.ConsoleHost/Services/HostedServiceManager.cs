@@ -37,6 +37,10 @@ public sealed class HostedServiceManager
     public bool IsGatewayConnected =>
         _webApp?.Services.GetService<IQqGatewayConnection>()?.IsConnected ?? false;
 
+    public string WebPanelAddresses => _webApp is { Urls.Count: > 0 } app
+        ? string.Join(", ", app.Urls)
+        : "—";
+
     /// <summary>Bot 信息</summary>
     public (string BotId, string BotName) BotInfo =>
         _webApp?.Services.GetService<IQqBotApiService>() is { } api
@@ -85,7 +89,7 @@ public sealed class HostedServiceManager
         }
 
         await _webApp.StartAsync();
-        Console.WriteLine($"[Host] Web host started on {string.Join(", ", _webApp.Urls)}");
+        Console.WriteLine($"[Host] Web host started on {WebPanelAddresses}");
     }
 
     public async Task StopAllAsync()
