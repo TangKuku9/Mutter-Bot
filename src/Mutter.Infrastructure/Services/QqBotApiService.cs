@@ -57,17 +57,25 @@ public class QqBotApiService : IQqBotApiService
         return await SendPrivateRichAsync(userOpenId, OutboundMessage.Text(content, msgId, msgSeq), ct);
     }
 
-    public async Task<string?> SendGroupRichAsync(string groupOpenId, OutboundMessage msg, CancellationToken ct = default)
+    public async Task<string?> SendGroupRichAsync(string groupOpenId, OutboundMessage msg, CancellationToken ct = default) =>
+        (await SendGroupRichWithReceiptAsync(groupOpenId, msg, ct)).MessageId;
+
+    public Task<QqMessageReceipt> SendGroupMessageWithReceiptAsync(
+        string groupOpenId, string content, string? msgId, int? msgSeq, CancellationToken ct = default) =>
+        SendGroupRichWithReceiptAsync(groupOpenId, OutboundMessage.Text(content, msgId, msgSeq), ct);
+
+    public async Task<QqMessageReceipt> SendGroupRichWithReceiptAsync(
+        string groupOpenId, OutboundMessage msg, CancellationToken ct = default)
     {
         var body = SendMessageRequest.From(msg);
         using var resp = await SendAsync(HttpMethod.Post, $"/v2/groups/{groupOpenId}/messages", body, ct);
         await EnsureSuccessAsync(resp, ct);
 
-        var sentId = (int)resp.StatusCode is 201 or 202 ? null : await ReadSentMessageIdAsync(resp, ct);
+        var receipt = (int)resp.StatusCode is 201 or 202 ? default : await ReadSentMessageAsync(resp, ct);
         _logger.LogDebug(
             "已发送群消息: group={GroupOpenId}, msgType={MsgType}, keyboard={HasKeyboard}, sentId={SentId}, msg={Message}",
-            groupOpenId, body.MsgType, body.Keyboard is not null, sentId ?? "-", Describe(msg));
-        return sentId;
+            groupOpenId, body.MsgType, body.Keyboard is not null, receipt.MessageId ?? "-", Describe(msg));
+        return receipt;
     }
 
     public async Task<string?> SendPrivateRichAsync(string userOpenId, OutboundMessage msg, CancellationToken ct = default)
@@ -76,7 +84,7 @@ public class QqBotApiService : IQqBotApiService
         var resp = await SendAsync(HttpMethod.Post, $"/v2/users/{userOpenId}/messages", body, ct);
         await EnsureSuccessAsync(resp, ct);
 
-        var sentId = await ReadSentMessageIdAsync(resp, ct);
+        var sentId = (await ReadSentMessageAsync(resp, ct)).MessageId;
         _logger.LogDebug(
             "已发送私聊消息: user={UserOpenId}, msgType={MsgType}, sentId={SentId}, msg={Message}",
             userOpenId, body.MsgType, sentId ?? "-", Describe(msg));
@@ -110,17 +118,22 @@ public class QqBotApiService : IQqBotApiService
         }
     }
 
-    /// <summary>发送接口响应体中携带平台分配的消息 id（形如 ROBOT1.0_...），解析失败返回 null。</summary>
-    private async Task<string?> ReadSentMessageIdAsync(HttpResponseMessage resp, CancellationToken ct)
+    private async Task<QqMessageReceipt> ReadSentMessageAsync(HttpResponseMessage resp, CancellationToken ct)
     {
         try
         {
             var json = await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, ct);
-            return json.TryGetProperty("id", out var id) ? id.GetString() : null;
+            if (json.ValueKind != JsonValueKind.Object) return default;
+            var id = json.TryGetProperty("id", out var idValue) && idValue.ValueKind == JsonValueKind.String
+                ? idValue.GetString() : null;
+            var reference = json.TryGetProperty("ext_info", out var ext) && ext.ValueKind == JsonValueKind.Object
+                && ext.TryGetProperty("ref_idx", out var index) && index.ValueKind == JsonValueKind.String
+                ? MessageScene.NormalizeIndex(index.GetString()) : null;
+            return new(id, reference);
         }
         catch (Exception)
         {
-            return null;
+            return default;
         }
     }
 

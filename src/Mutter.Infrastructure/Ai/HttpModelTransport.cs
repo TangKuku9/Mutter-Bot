@@ -26,15 +26,23 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
         TimeSpan.FromSeconds(runtime?.AiPerAttemptTimeoutSeconds ?? 90);
     private readonly TimeSpan _degradedAttemptCap =
         TimeSpan.FromSeconds(runtime?.DegradedPerAttemptTimeoutSeconds ?? 45);
-    public async Task<AiChatResponse> SendOpenAiAsync(
-        AiChatRequest request, AiConfig config, string? searchShape, CancellationToken ct)
-    {
-        var requestBody = OpenAiRequestBuilder.Build(request, config, searchShape);
-        var url = $"{config.ApiBaseUrl.TrimEnd('/')}/chat/completions";
+    public Task<AiChatResponse> SendOpenAiAsync(
+        AiChatRequest request, AiConfig config, string? searchShape, CancellationToken ct) =>
+        SendOpenAiBodyAsync(OpenAiRequestBuilder.Build(request, config, searchShape), config,
+            $"{config.ApiBaseUrl.TrimEnd('/')}/chat/completions", "openai", searchShape, request.Messages.Sum(m => m.Images.Count), ct);
 
+    public Task<AiChatResponse> SendOpenAiResponsesSearchAsync(
+        AiChatRequest request, AiConfig config, bool requireSearch, CancellationToken ct) =>
+        SendOpenAiBodyAsync(OpenAiResponsesSearch.Build(request, config, requireSearch), config,
+            OpenAiResponsesSearch.Url(config.ApiBaseUrl), OpenAiResponsesSearch.Endpoint, OpenAiResponsesSearch.Shape,
+            request.Messages.Sum(m => m.Images.Count), ct);
+
+    private async Task<AiChatResponse> SendOpenAiBodyAsync(Dictionary<string, object> requestBody,
+        AiConfig config, string url, string transport, string? searchShape, int imageCount, CancellationToken ct)
+    {
         _logger.LogInformation(
-            "AI 请求 transport=openai images={Images} search={Search} url={Url}",
-            request.Messages.Sum(m => m.Images.Count), searchShape ?? "off", url);
+            "AI 请求 transport={Transport} images={Images} search={Search} url={Url}",
+            transport, imageCount, searchShape ?? "off", url);
 
         using var httpRequest = new HttpRequestMessage(HttpMethod.Post, url);
         if (config.ApiKey.Length > 0) httpRequest.Headers.Add("Authorization", $"Bearer {config.ApiKey}");
@@ -44,7 +52,7 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
         try
         {
             AiCallScope.Current?.BeginAttempt();
-            response = await SendWithBudgetAsync(httpRequest, config, "openai", searchShape is not null, ct);
+            response = await SendWithBudgetAsync(httpRequest, config, transport, searchShape is not null, ct);
         }
         catch (HttpRequestException ex)
         {
@@ -77,30 +85,41 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
             JsonElement json;
             try
             {
-                json = JsonDocument.Parse(raw).RootElement.Clone();
+                using var doc = JsonDocument.Parse(raw);
+                json = doc.RootElement.Clone();
             }
             catch (JsonException ex)
             {
                 throw new InvalidOperationException("AI response invalid JSON", ex);
             }
 
-            var rawContent = WebSearchProbe.ReadResponseText(json);
-            var finishReason = ReadFinishReason(json);
+            var isResponses = transport == OpenAiResponsesSearch.Endpoint;
+            if (isResponses && (json.ValueKind != JsonValueKind.Object ||
+                !json.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array ||
+                OpenAiResponsesSearch.Failed(json)))
+                throw new InvalidOperationException("OpenAI Responses 未返回有效答复");
+
+            var rawContent = isResponses ? OpenAiResponsesSearch.ReadText(json) : WebSearchProbe.ReadResponseText(json);
+            var finishReason = isResponses ? OpenAiResponsesSearch.ReadFinishReason(json) : ReadFinishReason(json);
             var model = json.TryGetProperty("model", out var modelElement) &&
                         modelElement.ValueKind == JsonValueKind.String
                 ? modelElement.GetString()
                 : config.ModelName;
-            var (promptTokens, completionTokens) = ReadUsage(json);
+            var (promptTokens, completionTokens) = ReadUsage(json, isResponses);
 
             _logger.LogDebug(
-                "AI response: transport=openai model={Model}, tokens={Prompt}+{Completion}, finish={Finish}",
-                model, promptTokens, completionTokens, finishReason);
+                "AI response: transport={Transport} model={Model}, tokens={Prompt}+{Completion}, finish={Finish}",
+                transport, model, promptTokens, completionTokens, finishReason);
+
+            IReadOnlyList<string> groundedUrls = [];
+            if (searchShape is not null)
+                groundedUrls = isResponses ? OpenAiResponsesSearch.ReadGroundedUrls(json) : WebSearchProbe.ReadGroundedUrls(json, gemini: false);
 
             return new AiChatResponse
             {
                 Content = CjkTextFixer.Cleanse(rawContent),
                 RawContent = rawContent,
-                GroundedUrls = searchShape is null ? [] : WebSearchProbe.ReadGroundedUrls(json, gemini: false),
+                GroundedUrls = groundedUrls,
                 Model = model,
                 FinishReason = finishReason,
                 PromptTokens = promptTokens,
@@ -270,16 +289,16 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
             : null;
     }
 
-    private static (int Prompt, int Completion) ReadUsage(JsonElement json)
+    private static (int Prompt, int Completion) ReadUsage(JsonElement json, bool isResponses)
     {
         if (!json.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
             return (0, 0);
 
-        var prompt = usage.TryGetProperty("prompt_tokens", out var pt) &&
+        var prompt = usage.TryGetProperty(isResponses ? "input_tokens" : "prompt_tokens", out var pt) &&
                      pt.ValueKind == JsonValueKind.Number
             ? pt.GetInt32()
             : 0;
-        var completion = usage.TryGetProperty("completion_tokens", out var ct) &&
+        var completion = usage.TryGetProperty(isResponses ? "output_tokens" : "completion_tokens", out var ct) &&
                          ct.ValueKind == JsonValueKind.Number
             ? ct.GetInt32()
             : 0;

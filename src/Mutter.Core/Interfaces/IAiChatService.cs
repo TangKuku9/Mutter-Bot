@@ -8,6 +8,10 @@ public interface IAiChatService
     Task<AiChatResponse> ChatReplyAsync(string systemPrompt, List<(string Role, string Content)> history,
         IReadOnlyList<string> imageUrls, AiConfig config, bool formatSearchReply, CancellationToken ct = default);
 
+    Task<AiChatResponse> ChatReplyAsync(string systemPrompt, List<(string Role, string Content)> history,
+        GroupReplyContext groupReply, AiConfig config, bool formatSearchReply, CancellationToken ct = default) =>
+        ChatReplyAsync(systemPrompt, history, groupReply.Attachments.Select(image => image.Url).ToArray(), config, formatSearchReply, ct);
+
     Task<AiChatResponse> ChatAsync(
         string systemPrompt,
         List<(string Role, string Content)> conversationHistory,

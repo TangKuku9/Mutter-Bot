@@ -116,7 +116,7 @@ public class ActiveMessageService : IActiveMessageService
         var attempt = msg;
         var formatDowngraded = false;
         var materialRejected = false;
-        string? sentId = null;
+        QqMessageReceipt receipt = default;
         while (true)
         {
             if (!await TryAcquireAsync(db, key, scope, limits, ct))
@@ -124,16 +124,15 @@ public class ActiveMessageService : IActiveMessageService
             ct.ThrowIfCancellationRequested();
             try
             {
-                if (scope == ScopeGroup)
-                    sentId = await _apiService.SendGroupRichAsync(key, attempt, ct);
-                else
-                    sentId = await _apiService.SendPrivateRichAsync(key, attempt, ct);
+                receipt = scope == ScopeGroup
+                    ? await _apiService.SendGroupRichWithReceiptAsync(key, attempt, ct)
+                    : new(await _apiService.SendPrivateRichAsync(key, attempt, ct));
 
-                if (msg.ForceVerifyImageResource && string.IsNullOrEmpty(sentId))
+                if (msg.ForceVerifyImageResource && string.IsNullOrEmpty(receipt.MessageId))
                     return new ActiveMessageSendResult { Reason = "unknown", ImageMaterialRejected = materialRejected };
                 if (attempt.UseMarkdown)
                 {
-                    if (!string.IsNullOrEmpty(sentId)) _richUi.MarkOk(RichUiCapability.CapMarkdown);
+                    if (!string.IsNullOrEmpty(receipt.MessageId)) _richUi.MarkOk(RichUiCapability.CapMarkdown);
                     _richUi.CountMarkdownSent();
                 }
                 break;
@@ -203,7 +202,7 @@ public class ActiveMessageService : IActiveMessageService
         catch (Exception ex) { _logger.LogError(ex, "主动消息已发送，月累计写入失败 subject={Scope} key={Key}", scope, key); }
         return new ActiveMessageSendResult
         {
-            Success = true, Reason = "ok", MessageId = sentId,
+            Success = true, Reason = "ok", MessageId = receipt.MessageId, ReferenceIndex = receipt.ReferenceIndex,
             HasImage = attempt.UseMarkdown && attempt.ForceVerifyImageResource, ImageMaterialRejected = materialRejected
         };
     }

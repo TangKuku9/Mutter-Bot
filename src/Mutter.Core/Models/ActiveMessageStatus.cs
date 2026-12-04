@@ -33,4 +33,5 @@ public class ActiveMessageSendResult
 
     /// <summary>发送成功时平台分配的消息 id（可用于撤回），解析失败为 null。</summary>
     public string? MessageId { get; set; }
+    public string? ReferenceIndex { get; set; }
 }

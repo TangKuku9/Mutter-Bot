@@ -88,7 +88,7 @@ public sealed class OutgoingReplyStore(IServiceScopeFactory scopes, TimeProvider
             {
                 db.ChatMessages.Add(new ChatMessage
                 {
-                    MessageId = reply.Id, ChatType = reply.GroupId is null ? 1 : 0,
+                    MessageId = reply.Id, QqMessageIndex = result.ReferenceIndex, ChatType = reply.GroupId is null ? 1 : 0,
                     GroupId = reply.GroupId, PeerUserId = reply.PeerUserId,
                     UserId = reply.BotId, UserName = "Bot", PlainText = reply.Content, HasImage = result.HasImage,
                     IsBotMessage = true, IsProactive = reply.IsProactive, AiModelUsed = reply.Model,

@@ -673,8 +673,15 @@ Check(WebSearchProbe.OrderedCases("https://open.bigmodel.cn/api/paas/v4", "opena
         .First().Shape == "web_search_tool",
     "智谱连接优先尝试服务商对应的请求形状");
 Check(WebSearchProbe.OrderedCases("https://api.example.com/v1", "openai", "custom", "gemini_native")
-        .All(c => c.Endpoint == "openai"),
+        .All(c => WebSearchProbe.ConnectionProtocol(c.Endpoint) == "openai"),
     "固定兼容协议的连接不推荐正式请求无法使用的 Gemini 原生策略");
+Check(WebSearchProbe.OrderedCases("https://api.openai.com/v1", "openai", "openai", "web_search_options", "gpt-6.1-terra")
+        .Single().Shape == OpenAiResponsesSearch.Shape &&
+      WebSearchProbe.OrderedCases("https://api.openai.com/v1", "openai", "openai", "", "gpt-5-search-api")
+        .Single().Shape == "web_search_options" &&
+      WebSearchProbe.OrderedCases("https://api.example.com/v1", "openai", "custom", "", "openai/gpt-6.1-terra")
+        .First().Shape == OpenAiResponsesSearch.Shape,
+    "OpenAI 直连按模型选择官方搜索协议，网关上的 GPT 模型优先尝试 Responses");
 Check(WebSearchProbe.OrderedCases("https://api.example.com/v1", "gemini", "custom", "")
         .Select(c => c.Shape).SequenceEqual(["gemini_native"]),
     "固定原生协议的连接只试原生检索");
@@ -695,6 +702,19 @@ Check(JudgeProbe("""
     {"choices":[{"message":{"content":"结果","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.test/news"}}]}}]}
     """) is { Status: "verified", GroundingField: "annotations" },
     "OpenAI 结构化网页引用验证通过");
+Check(JudgeProbe("""
+    {"output":[{"type":"web_search_call","status":"failed"},
+      {"type":"message","content":[{"type":"output_text","text":"正文 https://example.test/news",
+        "annotations":[{"type":"url_citation","url":"https://example.test/news"}]}]}]}
+    """, OpenAiResponsesSearch.Endpoint).Status == "no_evidence" &&
+    JudgeProbe("""
+    {"output":[{"type":"web_search_call","status":"completed"},
+      {"type":"message","content":[{"type":"output_text","text":"正文 https://example.test/news"}]}]}
+    """, OpenAiResponsesSearch.Endpoint).Status == "no_evidence" &&
+    JudgeProbe("""{"choices":[{"message":{"content":"普通回复"}}]}""", OpenAiResponsesSearch.Endpoint)
+        .Status == "invalid_response" &&
+    JudgeProbe("{}", OpenAiResponsesSearch.Endpoint, 404).Status == "no_native_endpoint",
+    "Responses 区分工具失败、没有结构化来源、网关返错协议与接口不可用");
 
 using var geminiTextDoc = JsonDocument.Parse("""
     {"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"text":"结果"}]},

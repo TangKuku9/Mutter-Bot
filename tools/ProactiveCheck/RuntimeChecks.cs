@@ -42,6 +42,10 @@ internal static partial class RuntimeChecks
             ("上游健康降级、滞回与恢复", UpstreamHealthAsync),
             ("同会话排队回复合并", CoalescingAsync),
             ("合并消息的真实上下文、图片与投递关联", CoalescedInputsAsync),
+            ("群 @ 引用正文、附件、重复事件与投递关联", GroupMentionQuotesAsync),
+            ("群 @ 引用索引、旧库、跨群隔离与缺引用澄清", GroupMentionQuoteHistoryAsync),
+            ("群 @ 短追问、同名成员、历史图片与记忆主题", GroupMentionFollowUpsAsync),
+            ("群 @ 历史保留文字相同的独立消息", GroupMentionRepeatedHistoryAsync),
             ("过期任务领取与满队列合并", CoalescingAdmissionAsync),
             ("协议回退健康判定与 Retry-After 两种格式", UpstreamTransportHealthAsync),
             ("主动评估冷却探测与无前台流量恢复", ProactiveRecoveryAsync),
@@ -49,6 +53,7 @@ internal static partial class RuntimeChecks
             ("模型协议、结构化用量与错误重试政策", ModelContractsAsync),
             ("多模态搜索、配置快照和取消", ModelMultimodalAsync),
             ("联网检测请求数、协议、流式报告与图文证据", SearchProbeContractsAsync),
+            ("OpenAI Responses 搜索探测、选用与正式请求", OpenAiResponsesSearchAsync),
             ("最终请求预算与超长当前消息", BudgetAsync),
             ("投递未知、成功历史与用量去重", DeliveryAsync),
             ("AI 回复来源链接的 Markdown 排版与安全降级", AiReplyMarkdownAsync),
@@ -1008,7 +1013,7 @@ internal static partial class RuntimeChecks
         using var secondPayload = JsonDocument.Parse(env.Http.Requests[1].Body);
         var texts = secondPayload.RootElement.GetProperty("messages").EnumerateArray()
             .Select(m => m.GetProperty("content").GetString()).ToList();
-        Require(texts.Contains("第一答") && texts.Count(t => t?.Contains("第二问") == true) == 1,
+        Require(texts.Count(t => t?.Contains("第一答") == true) == 1 && texts.Count(t => t?.Contains("第二问") == true) == 1,
             "second turn must see confirmed first reply and current input exactly once");
         using var scope = env.Services.CreateScope();
         Require(await scope.ServiceProvider.GetRequiredService<AppDbContext>().ChatMessages.CountAsync() == 4,
@@ -1100,7 +1105,9 @@ internal static partial class RuntimeChecks
                     script = System.Text.RegularExpressions.Regex.Replace(script,
                         "CREATE INDEX [^;]*ON \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|GroupMemoryItems|GroupMemoryLearningStates)\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+                        "CREATE INDEX \"IX_ChatMessages_GroupId_QqMessageIndex\"[^;]*;", "");
+                    script = System.Text.RegularExpressions.Regex.Replace(script,
+                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
                     await db.Database.ExecuteSqlRawAsync(script);
                     await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"StickerAssets\" DROP COLUMN \"VisualFingerprint\"");
                     await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"GroupConfigs\" DROP COLUMN \"StickerSource\"");

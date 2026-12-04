@@ -76,6 +76,13 @@ public sealed class OpenAiCompatibleChatClient(
         transport.SendOpenAiAsync(request, config, searchShape, ct);
 }
 
+public sealed class OpenAiResponsesSearchChatClient(
+    HttpModelTransport transport, AiConfig config, bool requireSearch) : ProviderChatClient(config)
+{
+    protected override Task<AiChatResponse> SendAsync(AiChatRequest request, AiConfig config, CancellationToken ct) =>
+        transport.SendOpenAiResponsesSearchAsync(request, config, requireSearch, ct);
+}
+
 public sealed class GeminiChatClient(
     HttpModelTransport transport, AiConfig config, bool withSearch) : ProviderChatClient(config)
 {

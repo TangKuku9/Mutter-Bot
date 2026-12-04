@@ -13,7 +13,9 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
           models: ['other-model', 'draft-model'].map(id => ({ id, name: id, isManual: true })) }
       ],
       apiBaseUrl: 'https://model.example.test/v1', apiKey: 'sk-****', modelName: 'daily-model', personality: 'helper',
-      defaultSystemPrompt: '内置提示词示例', webSearchEnabled: true, webSearchShape, webSearchImageCapable: null, temperature: initialTemperature,
+      defaultSystemPrompt: '内置提示词示例', webSearchEnabled: true, webSearchShape,
+      webSearchVerifiedAt: webSearchShape ? '2026-11-13T00:00:00Z' : null,
+      webSearchImageCapable: null, temperature: initialTemperature,
       availableProviders: [
         { id: 'example', name: '示例服务商', category: 'china', apiBaseUrl: 'https://other.example.test/v1', defaultModel: 'other-model', keyHelpText: '服务商提供的密钥' },
         { id: 'deepseek', name: 'DeepSeek', category: 'china', protocol: 'openai', apiBaseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-flash', models: ['deepseek-flash', 'deepseek-v4-pro'], modelsUpdatedAt: '2026-11-13', documentationUrl: 'https://api-docs.deepseek.com/quick_start/pricing/' },
@@ -138,7 +140,7 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
     if (path === '/api/config/ai/probe-websearch/stream') {
       const target = body()
       state.probes.push(target)
-      const results = [
+      const results = state.probeResults ?? [
         { shape: 'enable_search', description: '示例策略', status: 'verified', imageStatus: state.probeImageStatus, note: '合成验证结果' },
         { shape: 'web_search_options', status: target.stopOnVerified ? 'not_tested' : 'no_evidence', imageStatus: 'not_tested' }
       ]
@@ -695,6 +697,25 @@ test('内建搜索探测保留实测报告和选用保存功能', async ({ page 
   await expect(report.getByRole('button', { name: '已选用', exact: true })).toBeVisible()
   await expect.poll(() => state.writes.length).toBe(1)
   expect(state.writes[0].body).toMatchObject({ webSearchEnabled: true, webSearchShape: 'enable_search', webSearchEndpoint: 'openai' })
+})
+
+test('Responses 搜索报告提示独立搜索入口并保存已验证的策略', async ({ page }) => {
+  const state = await setup(page)
+  const launch = page.getByRole('button', { name: '检测联网搜索', exact: true })
+  const report = page.getByRole('dialog', { name: '联网搜索探测报告', exact: true })
+  const row = { shape: 'responses_web_search', endpoint: 'openai_responses', description: 'OpenAI Responses /responses + web_search' }
+  state.probeResults = [{ ...row, status: 'no_native_endpoint', note: '该地址或模型无法调用 OpenAI /responses（HTTP 404）' }]
+  await launch.click()
+  await expect(report.getByText(/可在「优先检索通道」选择「独立搜索服务」/)).toBeVisible()
+  await expect(report.getByRole('button', { name: '选用', exact: true })).toBeDisabled()
+  await report.getByRole('button', { name: '关闭', exact: true }).click()
+
+  state.probeResults = [{ ...row, status: 'verified', imageStatus: 'image_unconfirmed', groundingField: 'web_search_call' }]
+  await launch.click()
+  await report.getByRole('button', { name: '选用', exact: true }).click()
+  await expect.poll(() => state.writes.length).toBe(1)
+  expect(state.writes[0].body).toMatchObject({ webSearchEnabled: true, webSearchShape: row.shape, webSearchEndpoint: row.endpoint })
+  await expect(report.getByRole('button', { name: '已选用', exact: true })).toBeVisible()
 })
 
 // 桌面/手机、明/暗色各保留代表尺寸，避免完整尺寸笛卡尔积重复同一流程。

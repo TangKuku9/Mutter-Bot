@@ -68,9 +68,13 @@ public sealed class AiModelExecutor(HttpModelTransport transport, ILogger<AiMode
     private async Task<AiChatResponse> InvokeAsync(
         AiChatRequest request, AiConfig config, AiSearchStrategy strategy, CancellationToken ct)
     {
-        IChatClient provider = strategy.Endpoint == "gemini"
-            ? new GeminiChatClient(transport, config, strategy.WithSearch)
-            : new OpenAiCompatibleChatClient(transport, config, strategy.Shape);
+        IChatClient provider = strategy.Endpoint switch
+        {
+            "gemini" => new GeminiChatClient(transport, config, strategy.WithSearch),
+            OpenAiResponsesSearch.Endpoint => new OpenAiResponsesSearchChatClient(transport, config,
+                request.Search == AiSearchIntent.Force),
+            _ => new OpenAiCompatibleChatClient(transport, config, strategy.Shape)
+        };
         using var pipeline = new ChatClientBuilder(provider)
             .Use(inner => new AttemptLoggingClient(inner, logger)).Build();
         var messages = new List<ChatMessage> { new(ChatRole.System, request.SystemPrompt) };

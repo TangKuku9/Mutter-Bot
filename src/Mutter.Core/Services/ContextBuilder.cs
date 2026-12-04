@@ -6,7 +6,7 @@ using Mutter.Core.Models.Config;
 
 namespace Mutter.Core.Services;
 
-public class ContextBuilder : IContextBuilder
+public partial class ContextBuilder : IContextBuilder
 {
     private static readonly string[] RecallReferences =
     [
@@ -15,7 +15,8 @@ public class ContextBuilder : IContextBuilder
     ];
     private static readonly HashSet<string> ShortRecallFollowUps = new(StringComparer.Ordinal)
     {
-        "那呢", "这个呢", "那个呢", "然后呢", "后来呢", "继续", "接着呢", "几点", "几点开始",
+        "那呢", "这个呢", "那个呢", "这些呢", "那这个呢", "那那个呢", "那现在呢", "现在呢", "然后呢", "后来呢",
+        "继续", "接着呢", "还有呢", "你觉得呢", "同一个呢", "这是什么意思", "这是啥", "几点", "几点开始",
         "什么时候", "什么时候开始", "多久", "还去吗", "还约吗", "还参加吗"
     };
     private readonly IServiceScopeFactory _scopeFactory;
@@ -73,15 +74,28 @@ public class ContextBuilder : IContextBuilder
         string groupId, string currentMessage, string senderName, CancellationToken ct = default)
         => await BuildGroupContextAsync(groupId, currentMessage, senderName, null, ct);
 
+    public async Task<BuildContextResult> BuildGroupReplyContextAsync(ConversationReplyBatch batch, CancellationToken ct = default)
+    {
+        var latest = batch.Latest;
+        using var turn = ConversationTurnScope.Current?.MessageId == latest.MessageId ? null
+            : new ConversationTurnScope(latest.MessageId, latest.CreatedAt, latest.Id > 0 ? latest.Id : null, batch.Messages);
+        return await BuildGroupContextCoreAsync(latest.GroupId!, latest.PlainText, latest.UserName, null, batch, ct);
+    }
+
     /// <summary>
     /// 建群聊上下文。<paramref name="overrideConfig"/> 供非 @ 回复的调用方（目前只有 AI 择机发言）
     /// 换掉"上下文条数 / 输出上限"这两个字段：它复用建对话与人设解析的全部逻辑，
     /// 但不再连带继承 AI 面板里为 @ 回复调好的那套规模参数 —— 两者的需求本来就不同。
     /// 传 null 即完全沿用全局配置（@ 回复与私聊的老行为）。
     /// </summary>
-    public async Task<BuildContextResult> BuildGroupContextAsync(
+    public Task<BuildContextResult> BuildGroupContextAsync(
         string groupId, string currentMessage, string senderName,
-        Func<AiConfig, AiConfig>? overrideConfig, CancellationToken ct = default)
+        Func<AiConfig, AiConfig>? overrideConfig, CancellationToken ct = default) =>
+        BuildGroupContextCoreAsync(groupId, currentMessage, senderName, overrideConfig, null, ct);
+
+    private async Task<BuildContextResult> BuildGroupContextCoreAsync(
+        string groupId, string currentMessage, string senderName, Func<AiConfig, AiConfig>? overrideConfig,
+        ConversationReplyBatch? batch, CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
         var messageRepo = scope.ServiceProvider.GetRequiredService<IMessageRepository>();
@@ -99,27 +113,25 @@ public class ContextBuilder : IContextBuilder
         var candidatesFetched = 0;
         var conversation = new List<(string Role, string Content)>();
         var recentHistory = new List<ChatMessage>();
+        var includeOrdinary = groupConfig?.TriggerMode == 2;
 
         foreach (var candidates in CandidateFetchLadder(
                      effectiveConfig.MaxContextMessages, InitialHistoryCandidates))
         {
             var history = await messageRepo.GetGroupHistoryAsync(groupId, candidates, ct);
-            recentHistory = history;
             candidatesFetched = history.Count;
-            conversation = BuildConversation(history, currentMessage, senderName, effectiveConfig);
-
-            // 够条数，或已经把库里的候选取尽（再翻倍也不会有更多）
-            if (conversation.Count >= effectiveConfig.MaxContextMessages || history.Count < candidates)
-                break;
+            if (batch is null)
+            {
+                recentHistory = history;
+                conversation = BuildConversation(history, currentMessage, senderName, effectiveConfig);
+                if (conversation.Count >= effectiveConfig.MaxContextMessages || history.Count < candidates) break;
+            }
+            else
+            {
+                recentHistory = history.Where(message => IsReplyHistory(message, includeOrdinary)).ToList();
+                if (recentHistory.Count >= effectiveConfig.MaxContextMessages || history.Count < candidates) break;
+            }
         }
-
-        var (truncatedConversation, estimatedTokens, wasTruncated) =
-            TruncateToBudget(conversation, effectiveConfig.MaxTokens, effectiveConfig.ContextWindowTokens, effectiveConfig.MaxInputTokens);
-
-        // 候选数与实际条数一起打出来：缩水时一眼可见，不用再猜
-        _logger.LogDebug(
-            "Group {GroupId} context built: 候选 {Candidates} → {Count} 条, ~{Tokens} tokens, truncated={Truncated}",
-            groupId, candidatesFetched, truncatedConversation.Count, estimatedTokens, wasTruncated);
 
         var (personaConfig, characterPrompt) = ApplyPersona(
             effectiveConfig, groupConfig?.ActiveCharacter,
@@ -131,12 +143,30 @@ public class ContextBuilder : IContextBuilder
             ? await scope.ServiceProvider.GetRequiredService<IGroupMemoryRepository>().GetAsync(groupId, ct)
             : null;
 
+        var result = new BuildContextResult
+        {
+            EffectiveConfig = personaConfig,
+            GroupMemory = memory?.Summary,
+            CharacterPrompt = characterPrompt
+        };
+        var turn = ConversationTurnScope.Current;
+        var recallQuery = currentMessage;
+        if (batch is not null)
+            (conversation, recallQuery) = await BuildGroupReplyAsync(batch, recentHistory, includeOrdinary, messageRepo, result, ct);
+        else if (overrideConfig is null)
+            recallQuery = BuildRecallQuery(currentMessage, senderName, turn, recentHistory);
+
+        var (truncatedConversation, estimatedTokens, wasTruncated) =
+            TruncateToBudget(conversation, effectiveConfig.MaxTokens, effectiveConfig.ContextWindowTokens, effectiveConfig.MaxInputTokens);
+        _logger.LogDebug(
+            "Group {GroupId} context built: 候选 {Candidates} → {Count} 条, ~{Tokens} tokens, truncated={Truncated}",
+            groupId, candidatesFetched, truncatedConversation.Count, estimatedTokens, wasTruncated);
+
         var automatic = AutomaticMemoryRecall.Empty;
         if (overrideConfig is null && effectiveConfig.GroupMemoryInjectionEnabled && groupConfig?.MemoryInjectionEnabled != false
+            && result.GroupReply?.Clarification is null && !string.IsNullOrWhiteSpace(recallQuery)
             && scope.ServiceProvider.GetService<IAutomaticMemoryRecall>() is { } recall)
         {
-            var turn = ConversationTurnScope.Current;
-            var recallQuery = BuildRecallQuery(currentMessage, turn, recentHistory);
             automatic = await recall.RecallAsync(groupId, recallQuery, turn?.CreatedAt, turn?.MessageRowId, ct);
             if (automatic.Count > 0)
             {
@@ -156,17 +186,12 @@ public class ContextBuilder : IContextBuilder
             }
         }
 
-        return new BuildContextResult
-        {
-            Messages = truncatedConversation,
-            EffectiveConfig = personaConfig,
-            EstimatedTokens = estimatedTokens,
-            MessageCount = truncatedConversation.Count,
-            WasTruncated = wasTruncated,
-            GroupMemory = memory?.Summary,
-            AutomaticMemory = automatic,
-            CharacterPrompt = characterPrompt
-        };
+        result.Messages = truncatedConversation;
+        result.EstimatedTokens = estimatedTokens;
+        result.MessageCount = truncatedConversation.Count;
+        result.WasTruncated = wasTruncated;
+        result.AutomaticMemory = automatic;
+        return result;
     }
 
     public async Task<BuildContextResult> BuildPrivateContextAsync(
@@ -248,25 +273,22 @@ public class ContextBuilder : IContextBuilder
     }
 
     /// <summary>
-    /// 当前回合和同批输入决定话题；仅明确的短追问补充最近十分钟内的两条人类消息。
-    /// 完整的新问题不拼接旧话题，也不把后续回合的内容带进更早排队的回复。
+    /// 供只有文本的旧调用使用。已知发送者或只有一个近邻话题时才补充检索词。
     /// </summary>
-    private static string BuildRecallQuery(string currentMessage, ConversationTurnScope? turn, List<ChatMessage> history)
+    private static string BuildRecallQuery(string currentMessage, string senderName, ConversationTurnScope? turn, List<ChatMessage> history)
     {
         if (turn is null) return currentMessage;
         var parts = new List<string>();
         if (!string.IsNullOrWhiteSpace(turn.CombinedInput)) parts.Add(turn.CombinedInput);
         else if (!string.IsNullOrWhiteSpace(currentMessage)) parts.Add(currentMessage);
-        var question = string.Concat(currentMessage.Where(c => !char.IsWhiteSpace(c) && !char.IsPunctuation(c)));
-        var followUp = question.Length <= 48 && (ShortRecallFollowUps.Contains(question)
-            || RecallReferences.Any(reference => question.Contains(reference, StringComparison.Ordinal)));
-        if (!followUp) return parts.Count == 0 ? currentMessage : string.Join("\n", parts);
-        foreach (var message in history
-                     .Where(m => !m.IsBotMessage && m.CreatedAt <= turn.CreatedAt
-                         && m.CreatedAt >= turn.CreatedAt.AddMinutes(-10)
-                         && !turn.MessageIds.Contains(m.MessageId) && !string.IsNullOrWhiteSpace(m.PlainText))
-                     .TakeLast(2))
-            parts.Add(message.PlainText);
+        if (!IsGroupFollowUp(currentMessage)) return parts.Count == 0 ? currentMessage : string.Join("\n", parts);
+        var nearby = history.Where(m => !m.IsBotMessage && m.CreatedAt <= turn.CreatedAt
+            && m.CreatedAt >= turn.CreatedAt - GroupFollowUpAge
+            && !turn.MessageIds.Contains(m.MessageId) && !string.IsNullOrWhiteSpace(m.PlainText)).ToArray();
+        var sameName = nearby.Where(m => m.UserName == senderName).ToArray();
+        var anchor = sameName.Select(m => m.UserId).Distinct().Count() == 1 ? sameName.LastOrDefault()
+            : nearby.Length == 1 ? nearby[0] : null;
+        if (anchor is not null) parts.Add(anchor.PlainText);
         return parts.Count == 0 ? currentMessage : string.Join("\n", parts);
     }
 
@@ -313,7 +335,7 @@ public class ContextBuilder : IContextBuilder
         // 模型会把同一句话读成"对方连着追问两次"。是否重复取决于后台写库有没有跑赢这次查询，
         // 时好时坏的毛病多半就是这么来的。
         var current = ConversationTurnScope.Current?.CombinedInput ?? $"[{senderName}]: {currentMessage}";
-        if (conversation.Count > 0 && conversation[^1].Content == current)
+        if (ConversationTurnScope.Current is null && conversation.Count > 0 && conversation[^1].Content == current)
             conversation.RemoveAt(conversation.Count - 1);
 
         conversation.Add(("user", current));

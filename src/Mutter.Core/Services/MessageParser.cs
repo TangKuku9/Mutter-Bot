@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Mutter.Core.Interfaces;
 using Mutter.Core.Models;
+using Mutter.Core.Models.Config;
 using Mutter.Core.Models.QQOfficial;
 
 namespace Mutter.Core.Services;
@@ -44,6 +45,53 @@ public class MessageParser : IMessageParser
         result.PlainText = NormalizeFaceTags(content, result.HasImage);
 
         return result;
+    }
+
+    public static GroupMessageQuote? ParseGroupQuote(GroupMessageEvent message)
+    {
+        var reference = message.MessageScene?.ReferencedIndex;
+        if (reference is null && message.MessageType != 103) return null;
+
+        var roots = message.MessageElements?.OfType<MessageElement>().Take(32).ToArray() ?? [];
+        var target = reference is null ? null : QuoteElements(roots)
+            .FirstOrDefault(element => element.MessageIndex == reference);
+        // QQ 也会把引用正文作为无索引的元素发送。带索引但匹配不到目标的元素不能替用。
+        var selected = target is not null ? [target]
+            : (message.MessageType == 103 || roots.Length == 1) && roots.All(element => string.IsNullOrEmpty(element.MessageIndex))
+                ? roots : [];
+        var elements = QuoteElements(selected).ToArray();
+        var lines = elements.Where(e => !string.IsNullOrWhiteSpace(e.Content))
+            .Select(e => NormalizeFaceTags(GroupMessageQuote.Clip(e.Content!, GroupMessageQuote.MaxTextLength), false))
+            .Where(line => line.Length > 0).Distinct(StringComparer.Ordinal);
+        var urls = elements.SelectMany(e => e.Attachments ?? [])
+            .Where(a => a is { IsImage: true, Url.Length: > 0 and <= 4096 })
+            .Select(a => a.Url!).Distinct(StringComparer.Ordinal).Take(AiConfig.CeilingAttachedImages).ToArray();
+        return new(reference, GroupMessageQuote.Clip(string.Join('\n', lines), GroupMessageQuote.MaxTextLength), urls);
+    }
+
+    public static IReadOnlyList<string> ReadStoredImageUrls(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return [];
+        try
+        {
+            return (JsonSerializer.Deserialize<string[]>(json) ?? [])
+                .Where(url => url is { Length: > 0 and <= 4096 })
+                .Distinct(StringComparer.Ordinal).Take(AiConfig.CeilingAttachedImages).ToArray();
+        }
+        catch (JsonException) { return []; }
+    }
+
+    private static IEnumerable<MessageElement> QuoteElements(IEnumerable<MessageElement> roots)
+    {
+        var pending = new Queue<(MessageElement Element, int Depth)>(roots.Select(e => (e, 0)));
+        for (var count = 0; pending.Count > 0 && count < 32; count++)
+        {
+            var (element, depth) = pending.Dequeue();
+            yield return element;
+            if (depth >= 4 || element.Children is null) continue;
+            foreach (var child in element.Children.OfType<MessageElement>().Take(32))
+                pending.Enqueue((child, depth + 1));
+        }
     }
 
     /// <summary>

@@ -26,6 +26,7 @@ public sealed class WebSearchProbeRunner(HttpClient httpClient, ILogger<WebSearc
         WebSearchImageChallenge? image = null, string? verifiedUrl = null)
     {
         var isGemini = endpoint == "gemini";
+        var isResponses = endpoint == OpenAiResponsesSearch.Endpoint;
         var question = WebSearchProbe.ProbeQuestion;
         var message = image is null
             ? AiMessage.Plain("user", question)
@@ -34,7 +35,7 @@ public sealed class WebSearchProbeRunner(HttpClient httpClient, ILogger<WebSearc
         var config = new AiConfig
         {
             ApiBaseUrl = apiBaseUrl, ModelName = model, ProviderTemplateId = driverTemplateId,
-            MaxTokens = WebSearchProbe.ProbeMaxOutputTokens
+            MaxTokens = isResponses ? 1536 : WebSearchProbe.ProbeMaxOutputTokens
         };
 
         Dictionary<string, object> body;
@@ -47,6 +48,14 @@ public sealed class WebSearchProbeRunner(HttpClient httpClient, ILogger<WebSearc
             urls = WebSearchProbe.GeminiUrlCandidates(apiBaseUrl, model);
             if (verifiedUrl is not null && urls.Contains(verifiedUrl))
                 urls = [verifiedUrl];
+        }
+        else if (isResponses)
+        {
+            body = OpenAiResponsesSearch.Build(probe, config, requireSearch: true);
+            if (model.StartsWith("gpt-6", StringComparison.OrdinalIgnoreCase) &&
+                Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var uri) && uri.Host == "api.openai.com")
+                body["reasoning"] = new { effort = "low" };
+            urls = [OpenAiResponsesSearch.Url(apiBaseUrl)];
         }
         else
         {
