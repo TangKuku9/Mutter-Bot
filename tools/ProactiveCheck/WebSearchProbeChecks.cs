@@ -3,12 +3,15 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Mutter.Core.Interfaces;
 using Mutter.Core.Services;
 using Mutter.Infrastructure.Data;
 using Mutter.Infrastructure.Entities;
 using Mutter.Web.Controllers;
+using Mutter.Web.Models;
 
 internal static partial class RuntimeChecks
 {
@@ -28,8 +31,11 @@ internal static partial class RuntimeChecks
 
         env.Http.Handler = (request, body, _) =>
         {
-            Require(request.RequestUri!.AbsolutePath == "/v1/chat/completions" &&
-                    request.Headers.GetValues("X-Probe-Connection").Single() == "fixture",
+            Require(request.Headers.GetValues("X-Probe-Connection").Single() == "fixture",
+                "公网网关的探测沿用保存的请求头");
+            if (request.RequestUri!.AbsolutePath == "/v1/responses")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            Require(request.RequestUri.AbsolutePath == "/v1/chat/completions",
                 "兼容检测沿用保存的协议、路径与请求头");
             using var document = JsonDocument.Parse(body);
             var payload = document.RootElement;
@@ -124,6 +130,113 @@ internal static partial class RuntimeChecks
             ProviderConnectionId = connection.Id, ProviderConnectionVersion = connection.Revision,
             ApiBaseUrl = connection.ApiBaseUrl, ModelName = connection.DefaultModel, StopOnVerified = true
         };
+    }
+
+    private static async Task OpenAiResponsesSearchAsync()
+    {
+        await using var env = await TestEnvironment.CreateAsync();
+        using var scope = env.Services.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<AppDbContext>();
+        var connection = new AiProviderConnectionEntity
+        {
+            Name = "OpenAI fixture", Protocol = "openai", TemplateId = "openai", ApiBaseUrl = "https://api.openai.com/v1",
+            ApiKey = "synthetic", DefaultModel = "gpt-6.1-terra", ModelsJson = """[{"id":"gpt-6.1-terra"}]""",
+            HeadersJson = """{"X-Probe-Connection":"fixture"}"""
+        };
+        db.AiProviderConnections.Add(connection);
+        await db.SaveChangesAsync();
+        var capabilities = services.GetRequiredService<AiSearchCapabilityStore>();
+        var controller = new ConfigController(db, capabilities);
+        using var client = new HttpClient(env.Http, disposeHandler: false);
+        var runner = new WebSearchProbeRunner(client, NullLogger<WebSearchProbeRunner>.Instance,
+            services.GetRequiredService<IAiCallStore>(), env.Clock);
+
+        const string citationUrl = "https://example.invalid/citation";
+        const string sourceUrl = "https://example.invalid/source";
+        env.Http.Handler = (request, body, ct) =>
+        {
+            Require(request.RequestUri!.AbsolutePath == "/v1/responses" &&
+                request.Headers.Authorization?.Parameter == "synthetic" &&
+                request.Headers.GetValues("X-Probe-Connection").Single() == "fixture",
+                "探测与正式联网都走同一个 Responses 路径、凭据与请求头");
+            using var doc = JsonDocument.Parse(body);
+            var payload = doc.RootElement;
+            Require(payload.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search"
+                && payload.GetProperty("include")[0].GetString() == "web_search_call.action.sources"
+                && !payload.GetProperty("store").GetBoolean() && !payload.TryGetProperty("temperature", out _),
+                "Responses 请求使用官方联网工具、来源字段和无状态设置");
+            var input = payload.GetProperty("input");
+            var content = input[input.GetArrayLength() - 1].GetProperty("content");
+            var text = "News release";
+            if (content.ValueKind == JsonValueKind.Array)
+            {
+                var imagePart = content[1];
+                Require(imagePart.GetProperty("type").GetString() == "input_image", "图片遵循 Responses 格式");
+                text = AnswerImage(imagePart.GetProperty("image_url").GetString()!);
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new
+                {
+                    status = "completed",
+                    output = new object[]
+                    {
+                        new { type = "reasoning", summary = new[] { new { text = "hidden" } } },
+                        new { type = "web_search_call", status = "completed",
+                            action = new { type = "search", sources = new[] { new { type = "url", url = sourceUrl } } } },
+                        new { type = "message", content = new[] { new { type = "output_text", text,
+                            annotations = new[] { new { type = "url_citation", url = citationUrl } } } } }
+                    },
+                    usage = new { input_tokens = 13, output_tokens = 7 }
+                })
+            });
+        };
+
+        var result = (OkObjectResult)await controller.ProbeWebSearch(new WebSearchProbeDto
+        {
+            ProviderConnectionId = connection.Id, ProviderConnectionVersion = connection.Revision,
+            ApiBaseUrl = connection.ApiBaseUrl, ModelName = connection.DefaultModel
+        }, runner, default);
+        var row = ((WebSearchProbeReportDto)result.Value!).Results.Single();
+        Require(row is { Status: "verified", ImageStatus: "verified", Endpoint: OpenAiResponsesSearch.Endpoint,
+                    Shape: OpenAiResponsesSearch.Shape } && env.Http.Requests.Count == 2 &&
+                env.Http.Requests.All(r => r.Body.Contains("\"tool_choice\":\"required\"", StringComparison.Ordinal)),
+            "OpenAI 官方地址各发一次强制文字与图文探测，报告提供可选用的策略");
+
+        var input = new AiConfigInputDto
+        {
+            ProviderConnectionId = connection.Id, ProviderConnectionVersion = connection.Revision,
+            ModelName = connection.DefaultModel, WebSearchEndpoint = row.Endpoint, WebSearchShape = row.Shape,
+            WebSearchEnabled = true, MaxTokens = 2048
+        };
+        Require(await controller.UpdateAiConfig(input) is NoContentResult, "OpenAI 兼容连接可选用 Responses 策略");
+        var config = await services.GetRequiredService<IConfigRepository>().GetAiConfigAsync()
+            ?? throw new InvalidOperationException("未保存 AI 配置");
+        Require(config.WebSearchVerifiedAt is not null && config.WebSearchImageCapable == true &&
+            AiChatService.HasConfiguredSearch(config), "重新读回配置后可用于实际请求");
+
+        var chat = services.GetRequiredService<IAiChatService>();
+        var reply = await chat.ChatAsync("系统提示", [("user", "帮我搜一下新闻")], config);
+        Require(reply.Content == "News release" && reply.GroundedUrls.SequenceEqual([citationUrl, sourceUrl]) &&
+                reply.PromptTokens == 13 && reply.CompletionTokens == 7 &&
+                env.Http.Requests[^1].Body.Contains("\"tool_choice\":\"auto\"", StringComparison.Ordinal),
+            "普通搜索回复允许模型按需搜索，并映射正文、结构化来源和用量");
+        await chat.ChatWithSearchQueryAsync("系统提示", [("user", "核实最近的消息")], config, "科技新闻");
+        Require(env.Http.Requests.Count == 4 &&
+                env.Http.Requests[^1].Body.Contains("\"tool_choice\":\"required\"", StringComparison.Ordinal),
+            "明确核实请求强制执行搜索");
+        Require(await db.AiCallRecords.CountAsync(call => call.Transport == OpenAiResponsesSearch.Endpoint &&
+                    call.State == "success" && call.PromptTokens == 13 && call.CompletionTokens == 7) == 4,
+            "探测与正式请求均使用 Responses 的用量字段记账");
+
+        env.Http.Handler = (request, _, _) => Task.FromResult(request.RequestUri!.AbsolutePath == "/v1/responses"
+            ? new HttpResponseMessage(HttpStatusCode.NotFound) : JsonReply("普通回复"));
+        reply = await chat.ChatAsync("系统提示", [("user", "帮我搜一下新闻")], config);
+        Require(reply.Content == "普通回复" && env.Http.Requests.Count == 6 &&
+                env.Http.Requests[^1].Url.AbsolutePath == "/v1/chat/completions" &&
+                !env.Http.Requests[^1].Body.Contains("\"tools\"", StringComparison.Ordinal),
+            "Responses 明确不可用时回退一次不带检索工具的普通聊天");
     }
 
     private static string AnswerImage(string dataUrl)

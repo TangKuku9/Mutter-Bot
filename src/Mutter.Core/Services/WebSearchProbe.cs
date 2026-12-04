@@ -12,7 +12,7 @@ public record WebSearchProbeVerdict(
     string? Note = null,
     string? Evidence = null);
 
-/// <summary>一个探测用例：形状 + 所走端点。OpenAI 兼容形状打 /chat/completions，Gemini 形状打原生 :generateContent。</summary>
+/// <summary>一个探测用例：请求形状与对应端点。</summary>
 public sealed record WebSearchProbeCase(string Shape, string Description, string Endpoint);
 
 /// <summary>
@@ -32,29 +32,40 @@ public static class WebSearchProbe
         new("google_search_tool", "OpenAI 兼容：tools 声明 function google_search", "openai"),
         new("web_search_options", "OpenAI 兼容：顶层 web_search_options（搜索模型）", "openai"),
         new("builtin_web_search", "OpenAI 兼容：tools 内联 google_search（Gemini 兼容层直传）", "openai"),
+        new(OpenAiResponsesSearch.Shape, "OpenAI Responses /responses + web_search", OpenAiResponsesSearch.Endpoint),
         new("gemini_native", "Gemini 原生 :generateContent + tools:[{google_search}]（declarative tool）", "gemini")
     ];
 
-    /// <summary>已绑定连接只试正式请求会使用的协议。形状提示只影响测试顺序。</summary>
-    public static WebSearchProbeCase[] OrderedCases(string apiBaseUrl, string protocol, string templateId, string preferredShape)
+    public static string ConnectionProtocol(string endpoint) =>
+        endpoint == OpenAiResponsesSearch.Endpoint ? "openai" : endpoint;
+
+    /// <summary>直连 OpenAI 走官方形状。兼容网关按已选策略和服务商提示排序，仍以响应证据为准。</summary>
+    public static WebSearchProbeCase[] OrderedCases(
+        string apiBaseUrl, string protocol, string templateId, string preferredShape, string model = "")
     {
+        var bareModel = model[(model.LastIndexOf('/') + 1)..];
+        var chatSearchModel = bareModel.Equals("gpt-5-search-api", StringComparison.OrdinalIgnoreCase)
+            || bareModel.StartsWith("gpt-5-search-api-", StringComparison.OrdinalIgnoreCase);
+        if (protocol != "gemini" && Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var uri))
+        {
+            if (uri.Host == "api.openai.com")
+                return Cases.Where(c => c.Shape == (chatSearchModel ? "web_search_options" : OpenAiResponsesSearch.Shape)).ToArray();
+            if (protocol.Length == 0 && uri.Host == "generativelanguage.googleapis.com")
+                protocol = "gemini";
+        }
+
         var likelyShape = templateId switch
         {
             "qwen" => "enable_search",
             "zhipu" => "web_search_tool",
-            "openai" => "web_search_options",
+            _ when chatSearchModel => "web_search_options",
+            _ when templateId == "openai" || bareModel.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) =>
+                OpenAiResponsesSearch.Shape,
             _ => AiProviderPreset.InferWebSearchMode(apiBaseUrl)
         };
-        if (Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var uri))
-        {
-            if (protocol.Length == 0 && uri.Host == "generativelanguage.googleapis.com")
-                protocol = "gemini";
-            if (uri.Host == "api.openai.com")
-                likelyShape = "web_search_options";
-        }
 
         return Cases
-            .Where(c => protocol is not ("openai" or "gemini") || c.Endpoint == protocol)
+            .Where(c => protocol is not ("openai" or "gemini") || ConnectionProtocol(c.Endpoint) == protocol)
             .OrderBy(c => c.Shape == preferredShape ? 0 : c.Shape == likelyShape ? 1 : 2)
             .ToArray();
     }
@@ -205,6 +216,8 @@ public static class WebSearchProbe
             408 or 504 => new WebSearchProbeVerdict("timeout", Note: $"上游超时（HTTP {response.Status}）"),
             404 when endpoint == "gemini" =>
                 new WebSearchProbeVerdict("no_native_endpoint", Note: "该地址和模型未找到 Gemini 原生接口（HTTP 404）"),
+            404 or 405 when endpoint == OpenAiResponsesSearch.Endpoint =>
+                new WebSearchProbeVerdict("no_native_endpoint", Note: $"该地址或模型无法调用 OpenAI /responses（HTTP {response.Status}）"),
             >= 500 => new WebSearchProbeVerdict("upstream_error", Note: $"上游服务错误（HTTP {response.Status}）"),
             >= 400 => new WebSearchProbeVerdict("rejected", Note: $"上游拒绝该请求（HTTP {response.Status}）"),
             < 200 or >= 300 =>
@@ -218,6 +231,8 @@ public static class WebSearchProbe
             return new("invalid_response", Note: "上游未返回有效的 JSON 对象");
         if (Property(root, "error").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
             return new("upstream_error", Note: "上游响应中包含错误");
+        if (endpoint == OpenAiResponsesSearch.Endpoint)
+            return OpenAiResponsesSearch.Judge(root, image);
 
         var isGemini = endpoint == "gemini";
         var reply = FirstItem(Property(root, isGemini ? "candidates" : "choices"));

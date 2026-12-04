@@ -37,15 +37,21 @@ public static class AiHttpAudit
             {
                 using var document = JsonDocument.Parse(raw);
                 var root = document.RootElement;
+                var (outputKey, usageKey, inputKey, outputTokenKey) = transport switch
+                {
+                    "gemini" => ("candidates", "usageMetadata", "promptTokenCount", "candidatesTokenCount"),
+                    OpenAiResponsesSearch.Endpoint => ("output", "usage", "input_tokens", "output_tokens"),
+                    _ => ("choices", "usage", "prompt_tokens", "completion_tokens")
+                };
                 if (response.IsSuccessStatusCode && (root.ValueKind != JsonValueKind.Object
-                    || !root.TryGetProperty(transport == "gemini" ? "candidates" : "choices", out var choices)
-                    || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0))
+                    || !root.TryGetProperty(outputKey, out var output)
+                    || output.ValueKind != JsonValueKind.Array || output.GetArrayLength() == 0
+                    || (transport == OpenAiResponsesSearch.Endpoint && OpenAiResponsesSearch.Failed(root))))
                     call.State = "invalid_response";
-                var usageKey = transport == "gemini" ? "usageMetadata" : "usage";
                 if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(usageKey, out var usage) && usage.ValueKind == JsonValueKind.Object)
                 {
-                    call.PromptTokens = ReadCount(usage, transport == "gemini" ? "promptTokenCount" : "prompt_tokens");
-                    call.CompletionTokens = ReadCount(usage, transport == "gemini" ? "candidatesTokenCount" : "completion_tokens");
+                    call.PromptTokens = ReadCount(usage, inputKey);
+                    call.CompletionTokens = ReadCount(usage, outputTokenKey);
                 }
             }
             catch (JsonException) { if (response.IsSuccessStatusCode) call.State = "invalid_response"; }

@@ -130,6 +130,18 @@ public partial class ConfigController : ControllerBase
         };
     }
 
+    /// <summary>用户明确点击小眼睛时，才返回当前独立搜索服务已保存的 Key；查看不修改配置或验证时间。</summary>
+    [HttpPost("ai/reveal-search-key")]
+    public async Task<ActionResult<RevealedSecretDto>> RevealSearchKey(CancellationToken ct)
+    {
+        var entity = await _dbContext.AiConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
+        var external = ExternalSearchJsonCodec.Decode(entity?.ExternalSearchJson);
+        if (entity is null || !ExternalSearchConfig.SupportsApiKey(external.Provider)
+            || string.IsNullOrEmpty(external.ApiKey))
+            return NotFound(new { error = "没有可查看的已保存搜索 Key" });
+        return Ok(new RevealedSecretDto { Value = external.ApiKey });
+    }
+
     [HttpPut("ai")]
     public async Task<IActionResult> UpdateAiConfig([FromBody] AiConfigInputDto dto)
     {
@@ -409,12 +421,16 @@ public partial class ConfigController : ControllerBase
         // 已选用的搜索策略：只接受探测矩阵里真实存在的形状，防止面板/脚本写入任意参数。
         var endpoint = (dto.WebSearchEndpoint ?? string.Empty).Trim();
         var shape = (dto.WebSearchShape ?? string.Empty).Trim();
-        if (endpoint is not ("" or "openai" or "gemini"))
-            return "联网搜索通道只能是 openai 或 gemini";
-        if (shape.Length > 0 &&
-            !Mutter.Core.Services.WebSearchProbe.Cases.Any(c => c.Shape == shape))
-            return $"未知的联网搜索形状：{shape}";
-        if ((shape == "gemini_native") != (endpoint == "gemini"))
+        if (endpoint is not ("" or "openai" or "gemini" or OpenAiResponsesSearch.Endpoint))
+            return "未知的联网搜索通道";
+        if (shape.Length > 0)
+        {
+            var probeCase = WebSearchProbe.Cases.FirstOrDefault(c => c.Shape == shape);
+            if (probeCase is null) return $"未知的联网搜索形状：{shape}";
+            if (probeCase.Endpoint != (endpoint.Length == 0 ? "openai" : endpoint))
+                return "搜索形状与通道不匹配";
+        }
+        else if (endpoint is "gemini" or OpenAiResponsesSearch.Endpoint)
             return "搜索形状与通道不匹配";
 
         dto.WebSearchEndpoint = endpoint;
@@ -537,9 +553,10 @@ public partial class ConfigController : ControllerBase
 
         entity.WebSearchEndpoint = endpoint;
         entity.WebSearchShape = shape;
-        entity.WebSearchVerifiedAt = shape.Length == 0
-            ? null
-            : strategyChanged ? DateTime.UtcNow : entity.WebSearchVerifiedAt;
+        if (probed.TextVerified)
+            entity.WebSearchVerifiedAt = DateTime.UtcNow;
+        else if (shape.Length == 0 || strategyChanged || targetChanged)
+            entity.WebSearchVerifiedAt = null;
 
         // 图文能力是服务端探测结论，不从客户端接收。策略/目标变了就清空，等下一次探测或运行时验证。
         if (targetChanged || strategyChanged || shape.Length == 0)
@@ -1126,7 +1143,8 @@ public partial class ConfigController : ControllerBase
         string apiBaseUrl, string model, WebSearchProbeDto dto, ProbeConnection connection,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        var cases = WebSearchProbe.OrderedCases(apiBaseUrl, connection.Protocol, connection.TemplateId, dto.PreferredShape ?? "");
+        var cases = WebSearchProbe.OrderedCases(apiBaseUrl, connection.Protocol, connection.TemplateId,
+            dto.PreferredShape ?? "", model);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
 
@@ -1143,7 +1161,10 @@ public partial class ConfigController : ControllerBase
         foreach (var probeCase in cases)
         {
             ct.ThrowIfCancellationRequested();
-            var result = new WebSearchProbeResultDto { Shape = probeCase.Shape, Description = probeCase.Description };
+            var result = new WebSearchProbeResultDto
+            {
+                Shape = probeCase.Shape, Description = probeCase.Description, Endpoint = probeCase.Endpoint
+            };
             var skip = deadline.IsCancellationRequested ? "达到本轮检测总时限"
                 : stopReason ?? blockedEndpoints.GetValueOrDefault(probeCase.Endpoint);
             if (skip is not null)
@@ -1423,6 +1444,7 @@ public class WebSearchProbeResultDto
 {
     public string Shape { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
+    public string Endpoint { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public string? GroundingField { get; set; }
     public string? Note { get; set; }

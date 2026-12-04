@@ -281,6 +281,7 @@ test('内建搜索报告立即更新当前目标的验证状态，不改脏标�
     type: 'done', report: { reachable: true, results: [{ shape: 'enable_search', status, imageStatus }] }
   })
   assert.equal(component.builtinImageCapable.value, null)
+  assert.equal(component.builtinTextLabel.value, '文字联网待验证')
   done('verified')
   assert.equal(component.builtinTargetStale.value, false)
   assert.equal(component.builtinTextLabel.value, '文字已验证')

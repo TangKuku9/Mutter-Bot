@@ -7,12 +7,15 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
       providerConnectionId: 'primary',
       connections: [
         { id: 'primary', name: '主账号', protocol: 'openai', apiBaseUrl: 'https://model.example.test/v1', apiKey: '********', hasApiKey: true, defaultModel: 'daily-model', timeoutSeconds: 60,
+          headers: { 'X-Saved': '********' },
           models: ['daily-model', 'draft-model', 'keep-draft', 'snapshot-model', 'preset-model', 'library-draft', 'unsaved-model'].map(id => ({ id, name: id, isManual: true })) },
         { id: 'alternate', name: '示例服务商', protocol: 'openai', apiBaseUrl: 'https://other.example.test/v1', apiKey: '********', hasApiKey: true, defaultModel: 'other-model', timeoutSeconds: 90,
           models: ['other-model', 'draft-model'].map(id => ({ id, name: id, isManual: true })) }
       ],
       apiBaseUrl: 'https://model.example.test/v1', apiKey: 'sk-****', modelName: 'daily-model', personality: 'helper',
-      defaultSystemPrompt: '内置提示词示例', webSearchEnabled: true, webSearchShape, webSearchImageCapable: null, temperature: initialTemperature,
+      defaultSystemPrompt: '内置提示词示例', webSearchEnabled: true, webSearchShape,
+      webSearchVerifiedAt: webSearchShape ? '2026-11-13T00:00:00Z' : null,
+      webSearchImageCapable: null, temperature: initialTemperature,
       availableProviders: [
         { id: 'example', name: '示例服务商', category: 'china', apiBaseUrl: 'https://other.example.test/v1', defaultModel: 'other-model', keyHelpText: '服务商提供的密钥' },
         { id: 'deepseek', name: 'DeepSeek', category: 'china', protocol: 'openai', apiBaseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-flash', models: ['deepseek-flash', 'deepseek-v4-pro'], modelsUpdatedAt: '2026-11-13', documentationUrl: 'https://api-docs.deepseek.com/quick_start/pricing/' },
@@ -23,7 +26,13 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
       externalSearch: { baseUrl: 'https://search.example.test', apiKey: 'search-****' }
     }),
     presets: [{ id: 'daily', providerConnectionId: 'primary', name: '日常配置', description: '日常对话', modelName: 'preset-model', apiBaseUrl: 'https://model.example.test/v1', isValid: true, hasApiKey: false, updatedAt: '2026-11-11T00:00:00Z' }],
-    writes: [], probes: [], failSave: false, failDiscover: false, failLoad, allowSystemProxy: false, failNetwork: false, probeImageStatus: 'not_tested'
+    writes: [], probes: [], failSave: false, failDiscover: false, failLoad, allowSystemProxy: false, failNetwork: false, probeImageStatus: 'not_tested',
+    failReveal: false, reveals: [], revealDelay: 0,
+    secrets: {
+      primary: 'sk-synthetic-primary-secret', alternate: 'sk-synthetic-alternate-secret',
+      search: 'synthetic-saved-search-secret',
+      headers: { primary: { 'X-Saved': 'synthetic-saved-header-secret' }, alternate: {} }
+    }
   }
   if (emptyConnections) Object.assign(state.config, { connections: [], providerConnectionId: '', modelName: '', apiBaseUrl: '', apiKey: '' })
   for (const connection of state.config.connections) connection.updatedAt = '2026-11-13T00:00:00.000Z'
@@ -47,8 +56,27 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
       const existing = state.config.connections.find(c => c.id === path.split('/').at(-1))
       if (body().updatedAt !== existing.updatedAt) return route.fulfill({ status: 409, json: { error: '连接已被其他会话修改，请重新读取连接后再保存' } })
       const updatedAt = new Date(new Date(existing.updatedAt).getTime() + 1).toISOString()
-      Object.assign(existing, body(), { updatedAt, apiKey: body().apiKey ? '********' : '', hasApiKey: !!body().apiKey })
+      const submittedKey = body().apiKey || ''
+      Object.assign(existing, body(), { updatedAt, apiKey: submittedKey ? '********' : '', hasApiKey: !!submittedKey })
+      if (submittedKey && submittedKey !== '********') state.secrets[existing.id] = submittedKey
       return route.fulfill({ json: existing })
+    }
+    if (path.startsWith('/api/config/ai/connections/') && path.endsWith('/reveal-secret')) {
+      if (state.failReveal) return route.fulfill({ status: 503, json: { error: '测试：读取已保存值失败' } })
+      if (state.revealDelay) await new Promise(resolve => setTimeout(resolve, state.revealDelay))
+      const id = path.split('/').at(-2), requestBody = body()
+      const value = requestBody.headerName
+        ? state.secrets.headers[id]?.[requestBody.headerName]
+        : state.secrets[id]
+      state.reveals.push({ path, body: requestBody })
+      return value
+        ? route.fulfill({ json: { value } })
+        : route.fulfill({ status: 404, json: { error: '没有可查看的已保存值' } })
+    }
+    if (path === '/api/config/ai/reveal-search-key') {
+      if (state.failReveal) return route.fulfill({ status: 503, json: { error: '测试：读取已保存值失败' } })
+      state.reveals.push({ path, body: body() })
+      return route.fulfill({ json: { value: state.secrets.search } })
     }
     if (path === '/api/config/ai/connections/test') return route.fulfill({ json: { message: '模型调用成功', model: body().defaultModel, elapsedMs: 12 } })
     if (path === '/api/config/network') {
@@ -68,6 +96,12 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
         state.writes.push({ path, body: body() })
         if (state.failSave) return route.fulfill({ status: 503, json: { error: '测试：保存失败' } })
         state.config = { ...state.config, ...body() }
+        if (body().externalSearch) {
+          const submittedKey = body().externalSearch.apiKey
+          // 模拟服务端只回显“已保存”状态，不把表单明文送回 GET。
+          state.config.externalSearch = { ...body().externalSearch, apiKey: submittedKey ? '********' : '', enabled: true }
+          if (submittedKey && submittedKey !== '********') state.secrets.search = submittedKey
+        }
         return route.fulfill({ json: { message: '已保存' } })
       }
     }
@@ -106,7 +140,7 @@ async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyCo
     if (path === '/api/config/ai/probe-websearch/stream') {
       const target = body()
       state.probes.push(target)
-      const results = [
+      const results = state.probeResults ?? [
         { shape: 'enable_search', description: '示例策略', status: 'verified', imageStatus: state.probeImageStatus, note: '合成验证结果' },
         { shape: 'web_search_options', status: target.stopOnVerified ? 'not_tested' : 'no_evidence', imageStatus: 'not_tested' }
       ]
@@ -253,6 +287,158 @@ test('旧连接可补充新内置模型，保留旧模型、显示名、默认�
   expect(state.writes.at(-1).body.models.map(model => model.id)).toContain('deepseek-v4-pro')
   expect(state.writes.at(-1).body.models.map(model => model.id)).toContain('daily-model')
   expect(state.writes.filter(w => w.path === '/api/config/ai')).toHaveLength(0)
+})
+
+test('连接密钥取回期间保持掩码且不重复请求，目标变化后丢弃迟到响应', async ({ page }) => {
+  const state = await setup(page)
+  state.revealDelay = 500
+  await page.getByRole('button', { name: '管理服务商', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '管理服务商', exact: true })
+  const key = dialog.getByLabel('API Key', { exact: true })
+  const address = dialog.getByLabel('API 地址', { exact: true })
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: '正在读取', exact: true })).toBeDisabled()
+  await expect(key).toHaveValue('********')
+  await expect(key).toHaveAttribute('type', 'password')
+  await expect(dialog.getByRole('button', { name: '查看已保存值', exact: true })).toHaveCount(0)
+  await address.fill('https://other.example.test/v1')
+  await expect(key).toHaveValue('')
+  await address.fill('https://model.example.test/v1')
+  await expect(key).toHaveValue('********')
+  await page.waitForTimeout(600)
+  await expect(key).toHaveValue('********')
+  await expect(key).toHaveAttribute('type', 'password')
+  expect(state.reveals).toHaveLength(1)
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(key).toHaveValue('sk-synthetic-primary-secret')
+})
+
+test('连接密钥小眼睛取回真实值、收起恢复掩码，仅查看后保存仍提交掩码', async ({ page }) => {
+  const state = await setup(page)
+  await page.getByRole('button', { name: '管理服务商', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '管理服务商', exact: true })
+  const key = dialog.getByLabel('API Key', { exact: true })
+  await expect(key).toHaveValue('********')
+  await expect(key).toHaveAttribute('type', 'password')
+  expect(state.reveals).toEqual([])
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(key).toHaveValue('sk-synthetic-primary-secret')
+  await expect(key).toHaveAttribute('type', 'text')
+  expect(state.reveals).toMatchObject([{ path: '/api/config/ai/connections/primary/reveal-secret', body: {} }])
+  await dialog.getByRole('button', { name: '隐藏', exact: true }).click()
+  await expect(key).toHaveValue('********')
+  await expect(key).toHaveAttribute('type', 'password')
+  await dialog.getByRole('button', { name: '保存连接', exact: true }).click()
+  await expect(page.locator('.el-message', { hasText: '连接已保存' })).toBeVisible()
+  expect(state.writes.at(-1).body.apiKey).toBe('********')
+})
+
+test('连接密钥查看后继续输入提交新值；本地新输入不请求取回接口', async ({ page }) => {
+  const state = await setup(page)
+  await page.getByRole('button', { name: '管理服务商', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '管理服务商', exact: true })
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  const key = dialog.getByLabel('API Key', { exact: true })
+  await expect(key).toHaveValue('sk-synthetic-primary-secret')
+  await key.press('End')
+  await key.pressSequentially('-rotated')
+  await expect(key).toHaveValue('sk-synthetic-primary-secret-rotated')
+  await expect(key).toHaveAttribute('type', 'text')
+  await dialog.getByRole('button', { name: '保存连接', exact: true }).click()
+  await expect(page.locator('.el-message', { hasText: '连接已保存' })).toBeVisible()
+  expect(state.writes.at(-1).body.apiKey).toBe('sk-synthetic-primary-secret-rotated')
+  await expect(key).toHaveValue('********')
+  const revealsBefore = state.reveals.length
+  await key.fill('brand-new-local-key')
+  await dialog.getByRole('button', { name: '显示', exact: true }).click()
+  await expect(key).toHaveAttribute('type', 'text')
+  expect(state.reveals).toHaveLength(revealsBefore)
+})
+
+test('连接密钥查看后继续输入再换地址，不把已查看内容发往新目标', async ({ page }) => {
+  const state = await setup(page)
+  await page.getByRole('button', { name: '管理服务商', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '管理服务商', exact: true })
+  const address = dialog.getByLabel('API 地址', { exact: true })
+  const key = dialog.getByLabel('API Key', { exact: true })
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await key.press('End')
+  await key.pressSequentially('-derived')
+  await expect(key).toHaveValue('sk-synthetic-primary-secret-derived')
+  await address.fill('https://other.example.test/v1')
+  await expect(key).toHaveValue('')
+  await address.fill('https://model.example.test/v1')
+  // 派生自已保存值得内容不再自动恢复：避免在目标往返间悄悄复用。
+  await expect(key).toHaveValue('')
+  await expect(key).toHaveAttribute('type', 'password')
+})
+
+test('查看连接密钥后切换到无密钥连接，不写入旧目标掩码', async ({ page }) => {
+  const state = await setup(page)
+  state.config.connections.push({ id: 'local', name: '本地连接', protocol: 'openai', apiBaseUrl: 'http://127.0.0.1:1234/v1', apiKey: '', hasApiKey: false, defaultModel: 'local-model', timeoutSeconds: 60, models: [{ id: 'local-model', name: 'local-model', isManual: true }], updatedAt: '2026-11-13T00:00:00.000Z' })
+  await page.reload()
+  await page.getByRole('button', { name: '管理服务商', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '管理服务商', exact: true })
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveValue('sk-synthetic-primary-secret')
+  await dialog.locator('.connection-row').filter({ hasText: '本地连接' }).click()
+  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveValue('')
+  await expect(dialog.getByLabel('API Key', { exact: true })).toHaveAttribute('type', 'password')
+})
+
+test('连接密钥读取失败保持掩码，不把掩码当明文展示', async ({ page }) => {
+  const state = await setup(page)
+  state.failReveal = true
+  await page.getByRole('button', { name: '管理服务商', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '管理服务商', exact: true })
+  const key = dialog.getByLabel('API Key', { exact: true })
+  await dialog.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(page.locator('.el-message', { hasText: '测试：读取已保存值失败' })).toBeVisible()
+  await expect(key).toHaveValue('********')
+  await expect(key).toHaveAttribute('type', 'password')
+})
+
+test('搜索密钥小眼睛查看真实值，仅查看保存不改写，编辑后保存新值', async ({ page }) => {
+  const state = await setup(page)
+  state.config.webSearchEnabled = true
+  state.config.externalSearch = { enabled: true, provider: 'deepseek', baseUrl: '', apiKey: '********', maxResults: 5, timeoutSeconds: 8, fallbackToBuiltin: false }
+  await page.reload()
+  await page.getByRole('radio', { name: '独立搜索服务', exact: true }).locator('..').click()
+  await page.getByLabel('回复随机度', { exact: true }).fill('0.8')
+  await expect(page.getByRole('button', { name: '保存配置', exact: true })).toBeEnabled()
+  const key = page.getByLabel('搜索 API Key', { exact: true })
+  await expect(key).toHaveValue('********')
+  await page.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(key).toHaveValue('synthetic-saved-search-secret')
+  await expect(key).toHaveAttribute('type', 'text')
+  expect(state.reveals).toMatchObject([{ path: '/api/config/ai/reveal-search-key', body: {} }])
+  await page.getByRole('button', { name: '隐藏', exact: true }).click()
+  await expect(key).toHaveValue('********')
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(page.locator('.ai-save-status')).toHaveText('当前设置已保存')
+  expect(state.writes.at(-1).body.externalSearch.apiKey).toBe('********')
+  await page.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await key.press('End')
+  await key.pressSequentially('-new')
+  await expect(key).toHaveAttribute('type', 'text')
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(page.locator('.ai-save-status')).toHaveText('当前设置已保存')
+  expect(state.writes.at(-1).body.externalSearch.apiKey).toBe('synthetic-saved-search-secret-new')
+})
+
+test('搜索地址或服务商变更后不允许查看旧配置的密钥', async ({ page }) => {
+  const state = await setup(page)
+  state.config.webSearchEnabled = true
+  state.config.externalSearch = { enabled: true, provider: 'deepseek', baseUrl: '', apiKey: '********', maxResults: 5, timeoutSeconds: 8, fallbackToBuiltin: false }
+  await page.reload()
+  await page.getByLabel('服务地址', { exact: true }).fill('https://new-search.example.test')
+  await page.getByRole('button', { name: '查看已保存值', exact: true }).click()
+  await expect(page.locator('.el-message', { hasText: '搜索服务商或地址已变更' })).toBeVisible()
+  await expect(page.getByLabel('搜索 API Key', { exact: true })).toHaveAttribute('type', 'password')
+  await page.locator('.el-select').filter({ has: page.getByLabel('搜索服务商', { exact: true }) }).click()
+  await page.getByRole('option', { name: 'Tavily', exact: true }).click()
+  await expect(page.getByLabel('搜索 API Key', { exact: true })).toHaveValue('')
+  expect(state.reveals).toEqual([])
 })
 
 test('连接编辑清理跨地址密钥，恢复原地址与默认超时后可保存', async ({ page }) => {
@@ -511,6 +697,25 @@ test('内建搜索探测保留实测报告和选用保存功能', async ({ page 
   await expect(report.getByRole('button', { name: '已选用', exact: true })).toBeVisible()
   await expect.poll(() => state.writes.length).toBe(1)
   expect(state.writes[0].body).toMatchObject({ webSearchEnabled: true, webSearchShape: 'enable_search', webSearchEndpoint: 'openai' })
+})
+
+test('Responses 搜索报告提示独立搜索入口并保存已验证的策略', async ({ page }) => {
+  const state = await setup(page)
+  const launch = page.getByRole('button', { name: '检测联网搜索', exact: true })
+  const report = page.getByRole('dialog', { name: '联网搜索探测报告', exact: true })
+  const row = { shape: 'responses_web_search', endpoint: 'openai_responses', description: 'OpenAI Responses /responses + web_search' }
+  state.probeResults = [{ ...row, status: 'no_native_endpoint', note: '该地址或模型无法调用 OpenAI /responses（HTTP 404）' }]
+  await launch.click()
+  await expect(report.getByText(/可在「优先检索通道」选择「独立搜索服务」/)).toBeVisible()
+  await expect(report.getByRole('button', { name: '选用', exact: true })).toBeDisabled()
+  await report.getByRole('button', { name: '关闭', exact: true }).click()
+
+  state.probeResults = [{ ...row, status: 'verified', imageStatus: 'image_unconfirmed', groundingField: 'web_search_call' }]
+  await launch.click()
+  await report.getByRole('button', { name: '选用', exact: true }).click()
+  await expect.poll(() => state.writes.length).toBe(1)
+  expect(state.writes[0].body).toMatchObject({ webSearchEnabled: true, webSearchShape: row.shape, webSearchEndpoint: row.endpoint })
+  await expect(report.getByRole('button', { name: '已选用', exact: true })).toBeVisible()
 })
 
 // 桌面/手机、明/暗色各保留代表尺寸，避免完整尺寸笛卡尔积重复同一流程。

@@ -61,7 +61,7 @@ public class AiProviderPreset
         Create("openai", "OpenAI", "international", "https://api.openai.com/v1",
             "gpt-6-luna", ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-4.1-mini", "gpt-4.1"],
             "https://developers.openai.com/api/docs/models", "https://platform.openai.com/api-keys",
-            "OpenAI API 按量计费；使用 Chat Completions，ChatGPT 订阅不包含 API 额度。"),
+            "OpenAI API 按量计费。普通对话使用 Chat Completions，支持联网的模型可实测 Responses 网页搜索。", "responses_web_search"),
         Create("anthropic", "Anthropic（Claude）", "international", "https://api.anthropic.com/v1",
             "claude-haiku-5-5", ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"],
             "https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk", "https://platform.claude.com/",
