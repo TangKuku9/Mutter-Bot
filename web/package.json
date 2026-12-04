@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Mutter 管理面板前端源码工程",
+  "overrides": {
+    "ws": "7.5.14"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
