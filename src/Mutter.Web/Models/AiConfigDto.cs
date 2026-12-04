@@ -25,7 +25,7 @@ public class AiConfigInputDto
 
     public bool WebSearchEnabled { get; set; }
 
-    /// <summary>已选用的联网搜索通道：空=按地址推断，openai=兼容接口形状，gemini=原生通道。</summary>
+    /// <summary>联网搜索通道：空=按地址推断，openai=Chat Completions，openai_responses=Responses，gemini=Gemini 原生。</summary>
     public string WebSearchEndpoint { get; set; } = string.Empty;
 
     /// <summary>已选用的探测形状 id。</summary>

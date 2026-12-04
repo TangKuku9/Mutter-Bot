@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Mutter.Core.Services;
 using Mutter.Infrastructure.Repositories;
 using Mutter.Web.Models;
 
@@ -28,7 +29,8 @@ public partial class ConfigController
             dto.WebSearchShape = "";
         }
         dto.ProviderConnectionVersion = version;
-        if (!string.IsNullOrEmpty(dto.WebSearchEndpoint) && dto.WebSearchEndpoint != connection.Protocol)
+        if (!string.IsNullOrEmpty(dto.WebSearchEndpoint) &&
+            WebSearchProbe.ConnectionProtocol(dto.WebSearchEndpoint.Trim()) != connection.Protocol)
             return "搜索通道与连接协议不同，请选择相同协议的策略，或创建对应协议的连接";
         dto.ApiBaseUrl = connection.ApiBaseUrl;
         dto.ApiKey = connection.ApiKey;

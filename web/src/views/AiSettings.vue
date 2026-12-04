@@ -815,6 +815,9 @@
           上游返回有效的网页结果或结构化引用时，文字联网通过验证。带图联网还需要答对随机图片。
           「选用」会保存策略并开启联网搜索。
         </div>
+        <div v-if="canSuggestExternalSearch" class="probe-footnote">
+          可在「优先检索通道」选择「独立搜索服务」，配置后点「测试搜索」。
+        </div>
       </template>
 
       <el-alert v-else-if="!probeReport?.error" type="info" :closable="false" show-icon title="尚未收到探测结果" />
@@ -1068,7 +1071,7 @@ const builtinImageCapable = computed(() => {
 })
 const builtinTextLabel = computed(() => {
   if (builtinTargetStale.value) return '参数已变更，需重新检测'
-  if (!currentBuiltinProbe.value) return '文字已验证'
+  if (!currentBuiltinProbe.value) return form.value.webSearchVerifiedAt ? '文字已验证' : '文字联网待验证'
   if (!builtinProbeResult.value) return '本次报告未含该策略'
   const status = builtinProbeResult.value.status
   return status === 'verified' ? '文字已验证' : `文字联网${verdictLabel(status)}`
@@ -1099,13 +1102,15 @@ let probeAbort = null
 const verifiedCount = computed(() => (probeReport.value?.results || []).filter((r) => r.status === 'verified').length)
 const noEvidenceCount = computed(() => (probeReport.value?.results || []).filter((r) => r.status === 'no_evidence').length)
 const probeTargetChanged = computed(() => !!probeTarget.value && !matchesProbeTarget(probeTarget.value))
+const canSuggestExternalSearch = computed(() => !probeTargetChanged.value && !verifiedCount.value
+  && probeReport.value?.results?.some(row => ['no_evidence', 'no_native_endpoint', 'rejected', 'invalid_response'].includes(row.status)))
 const canRunFullProbe = computed(() => probePhase.value === 'done' && !probeTargetChanged.value
   && probeTarget.value?.stopOnVerified && verifiedCount.value > 0
   && probeReport.value?.results?.some(row => row.status === 'not_tested'))
 const verdictLabel = (s) => ({
   verified: '已验证', no_evidence: '证据不足', rejected: '被上游拒绝',
   auth_failed: '鉴权失败', unreachable: '不可达', upstream_error: '上游错误',
-  no_native_endpoint: '无原生端点', not_tested: '未测', timeout: '超时',
+  no_native_endpoint: '接口不可用', not_tested: '未测', timeout: '超时',
   rate_limited: '限流或额度不足', quota_exceeded: '额度不足', invalid_response: '无效响应'
 }[s] || s)
 const verdictType = (s) => ({
@@ -1125,6 +1130,7 @@ const shapeLabel = (s) => ({
   google_search_tool: 'google_search 函数工具',
   web_search_options: 'web_search_options',
   builtin_web_search: '内联 google_search',
+  responses_web_search: 'OpenAI Responses 网页搜索',
   gemini_native: 'Gemini 原生 google_search'
 }[s] || s)
 // 管理表格空间有限，只展示形状标识，完整说明留给探测报告
@@ -1134,6 +1140,7 @@ const shapeShortLabel = (s) => ({
   google_search_tool: 'google_search',
   web_search_options: 'web_search_options',
   builtin_web_search: '内联搜索',
+  responses_web_search: 'OpenAI Responses',
   gemini_native: 'Gemini 原生'
 }[s] || s)
 const fmt = (s) => (s ? new Date(s + (s.endsWith('Z') ? '' : 'Z')).toLocaleString('zh-CN', { hour12: false }) : '-')
@@ -1255,7 +1262,7 @@ const applyProbe = async (row) => {
     shape: form.value.webSearchShape,
     enabled: form.value.webSearchEnabled
   }
-  form.value.webSearchEndpoint = row.shape === 'gemini_native' ? 'gemini' : 'openai'
+  form.value.webSearchEndpoint = row.endpoint || (row.shape === 'gemini_native' ? 'gemini' : 'openai')
   form.value.webSearchShape = row.shape
   // 只打开联网总开关，不改 externalSearch.enabled：选用内建策略不应顺带关闭独立搜索
   form.value.webSearchEnabled = true
