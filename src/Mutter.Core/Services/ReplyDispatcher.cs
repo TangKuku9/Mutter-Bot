@@ -67,6 +67,8 @@ public sealed class ReplyDispatcher(
             }
         }
         var conversation = reply.GroupId is null ? $"u:{reply.PeerUserId}" : $"g:{reply.GroupId}";
+        if (reply.GroupId is not null && reply.ReplyToMessageId is { } target)
+            conversation += $":{target}";
         var dedupContent = searchMarkdown?.Image is { } image ? $"{reply.Content}\0{image}" : reply.Content;
         var fingerprint = $"{conversation}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dedupContent)))}";
         DeliveryResult result;
@@ -124,7 +126,7 @@ public sealed class ReplyDispatcher(
                 sendStarted = true;
                 try
                 {
-                    var id = markdown is null
+                    var receipt = markdown is null
                         ? await SendPlainPassiveAsync(reply, reply.ReplyToMessageId, seq, ct)
                         : await SendRichPassiveAsync(reply, markdown, ct);
                     if (markdown is not null)
@@ -132,7 +134,7 @@ public sealed class ReplyDispatcher(
                         richUi.MarkOk(RichUiCapability.CapMarkdown);
                         richUi.CountMarkdownSent();
                     }
-                    return new DeliveryResult(DeliveryStates.Sent, id, "passive");
+                    return new DeliveryResult(DeliveryStates.Sent, receipt.MessageId, "passive", ReferenceIndex: receipt.ReferenceIndex);
                 }
                 catch (QqApiException ex) when (markdown is not null && QqApiErrorCodes.IsMarkdownDenied(ex.ErrCode))
                 {
@@ -144,8 +146,8 @@ public sealed class ReplyDispatcher(
                     var retrySeq = sequences.Next(reply.ReplyToMessageId) ?? 0;
                     try
                     {
-                        var id = await SendPlainPassiveAsync(reply, reply.ReplyToMessageId, retrySeq, ct);
-                        return new DeliveryResult(DeliveryStates.Sent, id, "passive");
+                        var receipt = await SendPlainPassiveAsync(reply, reply.ReplyToMessageId, retrySeq, ct);
+                        return new DeliveryResult(DeliveryStates.Sent, receipt.MessageId, "passive", ReferenceIndex: receipt.ReferenceIndex);
                     }
                     catch (QqApiException plainEx)
                     {
@@ -184,7 +186,8 @@ public sealed class ReplyDispatcher(
                 : await active.SendPrivateActiveAsync(reply.PeerUserId!, reply.Content, ct);
             return activeResult.Success
                 ? new DeliveryResult(DeliveryStates.Sent, activeResult.MessageId, "active",
-                    HasImage: activeResult.HasImage, ImageMaterialRejected: activeResult.ImageMaterialRejected)
+                    HasImage: activeResult.HasImage, ImageMaterialRejected: activeResult.ImageMaterialRejected,
+                    ReferenceIndex: activeResult.ReferenceIndex)
                 : new DeliveryResult(activeResult.Reason == "unknown" ? DeliveryStates.Unknown : DeliveryStates.Failed,
                     Detail: activeResult.Reason is "rejected" ? ProactiveOutcomes.FailedReceiverRejected
                         : activeResult.Reason is "quota_exhausted" or "rate_limited" ? ProactiveOutcomes.FailedRateLimited
@@ -228,16 +231,16 @@ public sealed class ReplyDispatcher(
             };
             try
             {
-                var id = await SendRichPassiveAsync(reply, message, ct);
-                if (string.IsNullOrEmpty(id))
+                var receipt = await SendRichPassiveAsync(reply, message, ct);
+                if (string.IsNullOrEmpty(receipt.MessageId))
                     return new DeliveryResult(DeliveryStates.Unknown, Detail: "QQ 未返回确认消息 ID");
                 if (markdown is not null)
                 {
                     richUi.MarkOk(RichUiCapability.CapMarkdown);
                     richUi.CountMarkdownSent();
                 }
-                return new DeliveryResult(DeliveryStates.Sent, id, "passive",
-                    HasImage: withImage, ImageMaterialRejected: materialRejected);
+                return new DeliveryResult(DeliveryStates.Sent, receipt.MessageId, "passive",
+                    HasImage: withImage, ImageMaterialRejected: materialRejected, ReferenceIndex: receipt.ReferenceIndex);
             }
             catch (QqApiException ex)
             {
@@ -286,13 +289,13 @@ public sealed class ReplyDispatcher(
             && markdown.Length <= richUi.Options.MaxMarkdownChars ? formatted : null;
     }
 
-    private Task<string?> SendPlainPassiveAsync(OutgoingReply reply, string? msgId, int? msgSeq, CancellationToken ct) =>
+    private async Task<QqMessageReceipt> SendPlainPassiveAsync(OutgoingReply reply, string? msgId, int? msgSeq, CancellationToken ct) =>
         reply.GroupId is not null
-            ? api.SendGroupMessageAsync(reply.GroupId, reply.Content, msgId, msgSeq, ct)
-            : api.SendPrivateMessageAsync(reply.PeerUserId!, reply.Content, msgId, msgSeq, ct);
+            ? await api.SendGroupMessageWithReceiptAsync(reply.GroupId, reply.Content, msgId, msgSeq, ct)
+            : new(await api.SendPrivateMessageAsync(reply.PeerUserId!, reply.Content, msgId, msgSeq, ct));
 
-    private Task<string?> SendRichPassiveAsync(OutgoingReply reply, OutboundMessage message, CancellationToken ct) =>
+    private async Task<QqMessageReceipt> SendRichPassiveAsync(OutgoingReply reply, OutboundMessage message, CancellationToken ct) =>
         reply.GroupId is not null
-            ? api.SendGroupRichAsync(reply.GroupId, message, ct)
-            : api.SendPrivateRichAsync(reply.PeerUserId!, message, ct);
+            ? await api.SendGroupRichWithReceiptAsync(reply.GroupId, message, ct)
+            : new(await api.SendPrivateRichAsync(reply.PeerUserId!, message, ct));
 }

@@ -48,12 +48,15 @@ internal static partial class RuntimeChecks
                     : new("GROUP_AT_MESSAGE_CREATE", id, 1, JsonSerializer.SerializeToElement(new GroupMessageEvent
                     {
                         Id = id, GroupOpenid = "GROUP", Content = text, Attachments = attachments,
-                        Author = new() { MemberOpenid = name, Username = name }
+                        Author = new() { MemberOpenid = "same-member", Username = name },
+                        MessageType = 103,
+                        MessageScene = new() { Ext = ["ref_msg_idx=REFIDX_batch_anchor"] },
+                        MessageElements = [new() { Content = "SYNTHETIC-QUOTE" }]
                     }));
             }
             // 在 worker 启动前确定性合并两条，隔一个不可合并的任务后再入队未来消息。
             await handler.HandleDispatchAsync(Input("batch-b", "SYNTHETIC-B", "USER-B", true));
-            await handler.HandleDispatchAsync(Input("batch-c", "SYNTHETIC-C", "USER-C", true));
+            await handler.HandleDispatchAsync(Input("batch-c", isPrivate ? "SYNTHETIC-C" : "补充一下 SYNTHETIC-C", "USER-C", true));
             queue.TryEnqueue(isPrivate ? "u:USER" : "g:GROUP", _ => Task.CompletedTask);
             await handler.HandleDispatchAsync(Input("future-d", "SYNTHETIC-D", "USER-D"));
             Require(queue.Snapshot().Coalesced == 1, "B/C must share one pending reply");
@@ -74,8 +77,11 @@ internal static partial class RuntimeChecks
             }));
             foreach (var marker in new[] { "SYNTHETIC-B", "SYNTHETIC-C" })
                 Require(text.Split(marker).Length == 2, $"{marker} must reach the real model exactly once");
-            Require(text.Contains("[USER-B]") && text.Contains("[USER-C]") && !text.Contains("SYNTHETIC-D"),
-                "batch must preserve authors and exclude future work, even with one context message");
+            Require(text.Contains("[USER-C]") && !text.Contains("SYNTHETIC-D"),
+                "batch excludes future work, even with one context message");
+            Require(isPrivate ? text.Contains("[USER-B]") :
+                !text.Contains("[USER-B]") && text.Split("SYNTHETIC-QUOTE").Length == 2,
+                "a group batch uses one member identity and preserves its quote once");
             Require(messages[^1].GetProperty("content").EnumerateArray()
                 .Count(p => p.GetProperty("type").GetString() == "image_url") == 2
                 && images.Contains("https://synthetic.invalid/batch-b.png")

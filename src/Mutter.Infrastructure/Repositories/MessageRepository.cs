@@ -31,18 +31,72 @@ public class MessageRepository : IMessageRepository
 
     public async Task<List<ChatMessage>> GetGroupHistoryAsync(string groupId, int limit = 20, CancellationToken ct = default)
     {
-        var boundary = ConversationTurnScope.Current?.CreatedAt;
-        var boundaryId = await CurrentTurnRowIdAsync(ct);
-        return await _dbContext.ChatMessages.AsNoTracking()
-            .Where(m => m.ChatType == 0 && m.GroupId == groupId)
-            .Where(m => boundary == null || m.IsBotMessage
-                || (boundaryId != null ? m.Id <= boundaryId : m.CreatedAt <= boundary))
+        var history = await GroupHistoryAtTurnAsync(groupId, ct);
+        return await history
             .OrderByDescending(m => m.CreatedAt)
             .ThenByDescending(m => m.Id)
             .Take(limit)
             .OrderBy(m => m.CreatedAt)
             .ThenBy(m => m.Id)
             .ToListAsync(ct);
+    }
+
+    public Task<ChatMessage?> FindGroupMessageAsync(
+        string groupId, string messageId, string? messageIndex, CancellationToken ct = default)
+    {
+        var group = _dbContext.ChatMessages.AsNoTracking()
+            .Where(m => m.ChatType == 0 && m.GroupId == groupId && !m.IsBotMessage);
+        var byId = group.Where(m => m.MessageId != "" && m.MessageId == messageId);
+        if (messageIndex is null) return byId.FirstOrDefaultAsync(ct);
+
+        var byIndex = group.Where(m => m.QqMessageIndex != null && m.QqMessageIndex == messageIndex && m.MessageId != messageId);
+        // 分开走两个索引，避免 OR 查询在高频入站链路上逐行扫描整群。
+        return byId.Concat(byIndex).OrderByDescending(m => m.MessageId == messageId)
+            .ThenByDescending(m => m.Id).FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<ChatMessage?> FindGroupQuoteAsync(string groupId, string referenceIndex, CancellationToken ct = default)
+    {
+        var history = await GroupHistoryAtTurnAsync(groupId, ct);
+        var currentIds = ConversationTurnScope.Current?.MessageIds.ToArray() ?? [];
+        history = history.Where(m => !currentIds.Contains(m.MessageId));
+        var byIndex = history.Where(m => m.QqMessageIndex != null && m.QqMessageIndex == referenceIndex);
+        var byId = history.Where(m => m.MessageId != "" && m.MessageId == referenceIndex);
+        var match = await byIndex.Concat(byId).OrderByDescending(m => m.QqMessageIndex == referenceIndex)
+            .ThenByDescending(m => m.Id).FirstOrDefaultAsync(ct);
+        if (match is not null) return match;
+
+        // 旧版回执只有平台消息 ID，也允许用户明确引用仍在本群历史里的 Bot 答复。
+        return await (from reply in _dbContext.OutgoingReplies.AsNoTracking()
+                      join message in history on reply.Id equals message.MessageId
+                      where reply.GroupId == groupId && reply.State == DeliveryStates.Sent
+                          && reply.PlatformMessageId == referenceIndex
+                      select message).FirstOrDefaultAsync(ct);
+    }
+
+    public async Task<List<ChatMessage>> GetRecentGroupMemberMessagesAsync(string groupId, string memberId, DateTime since,
+        bool includeOrdinaryMessages, CancellationToken ct = default)
+    {
+        var history = await GroupHistoryAtTurnAsync(groupId, ct);
+        var currentIds = ConversationTurnScope.Current?.MessageIds.ToArray() ?? [];
+        return await history.Where(m => !m.IsBotMessage && m.UserId == memberId && m.CreatedAt >= since
+                    && (includeOrdinaryMessages || m.HasAtBot) && !currentIds.Contains(m.MessageId))
+            .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).Take(6).ToListAsync(ct);
+    }
+
+    public Task<string?> FindDeliveredGroupReplyAsync(string groupId, string messageId, CancellationToken ct = default) =>
+        _dbContext.OutgoingReplies.AsNoTracking()
+            .Where(r => r.GroupId == groupId && r.ReplyToMessageId == messageId && r.Model != null
+                && !r.IsProactive && r.State == DeliveryStates.Sent)
+            .OrderByDescending(r => r.CompletedAt).Select(r => r.Content).FirstOrDefaultAsync(ct);
+
+    private async Task<IQueryable<ChatMessage>> GroupHistoryAtTurnAsync(string groupId, CancellationToken ct)
+    {
+        var boundary = ConversationTurnScope.Current?.CreatedAt;
+        var boundaryId = await CurrentTurnRowIdAsync(ct);
+        return _dbContext.ChatMessages.AsNoTracking().Where(m => m.ChatType == 0 && m.GroupId == groupId)
+            .Where(m => boundary == null || m.IsBotMessage
+                || (boundaryId != null ? m.Id <= boundaryId : m.CreatedAt <= boundary));
     }
 
     public async Task<List<ChatMessage>> GetPrivateHistoryAsync(
@@ -79,12 +133,22 @@ public class MessageRepository : IMessageRepository
             .AnyAsync(m => m.MessageId == messageId, ct);
     }
 
-    public async Task<int> MarkAtBotAsync(string messageId, CancellationToken ct = default)
+    public async Task<int> MarkAtBotAsync(string messageId, CancellationToken ct = default, ChatMessage? mention = null)
     {
-        // 单条 UPDATE，不存在就 0 行，不需要先查一遍
-        return await _dbContext.ChatMessages
-            .Where(m => m.MessageId == messageId && !m.HasAtBot)
-            .ExecuteUpdateAsync(s => s.SetProperty(m => m.HasAtBot, true), ct);
+        var ordinary = _dbContext.ChatMessages.Where(m => m.MessageId == messageId && !m.HasAtBot);
+        if (mention is null)
+            return await ordinary.ExecuteUpdateAsync(s => s.SetProperty(m => m.HasAtBot, true), ct);
+
+        return await ordinary.Where(m => m.ChatType == 0 && m.GroupId == mention.GroupId)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.HasAtBot, true)
+                .SetProperty(m => m.MessageId, mention.MessageId)
+                .SetProperty(m => m.UserId, mention.UserId)
+                .SetProperty(m => m.UserName, mention.UserName)
+                .SetProperty(m => m.QqMessageIndex, m => mention.QqMessageIndex ?? m.QqMessageIndex)
+                .SetProperty(m => m.QuotedContextJson, m => mention.QuotedContextJson ?? m.QuotedContextJson)
+                .SetProperty(m => m.PlainText, mention.PlainText)
+                .SetProperty(m => m.HasImage, m => mention.HasImage || m.HasImage)
+                .SetProperty(m => m.RawSegmentsJson, m => mention.HasImage ? mention.RawSegmentsJson : m.RawSegmentsJson), ct);
     }
 
     public async Task<(List<ChatMessage> Items, int TotalCount)> GetPagedMessagesAsync(

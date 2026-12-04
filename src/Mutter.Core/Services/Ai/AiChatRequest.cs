@@ -37,10 +37,13 @@ public sealed record AiChatRequest(
     string? ResponseFormat = null,
     AiSearchIntent Search = AiSearchIntent.Inherit,
     string? SearchQuery = null,
-    bool FormatSearchReply = false)
+    bool FormatSearchReply = false,
+    string? SearchInput = null)
 {
     public bool HasImages => Messages.Any(m => m.Images.Count > 0);
 
     public string LastUserText =>
         Messages.LastOrDefault(m => m.Role == "user")?.Text ?? string.Empty;
+
+    public string SearchText => SearchInput ?? LastUserText;
 }

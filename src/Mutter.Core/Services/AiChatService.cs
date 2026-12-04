@@ -56,6 +56,38 @@ public class AiChatService : IAiChatService
             FormatSearchReply: formatSearchReply), config with { }, ct));
     }
 
+    public async Task<AiChatResponse> ChatReplyAsync(string systemPrompt, List<(string Role, string Content)> history,
+        GroupReplyContext groupReply, AiConfig config, bool formatSearchReply, CancellationToken ct = default)
+    {
+        using var operation = AiCallScope.Begin(ct);
+        ct = operation.Token;
+        var messages = history.Select(m => AiMessage.Plain(m.Role, m.Content)).ToList();
+        if (messages.Count > 0 && groupReply.Attachments.Count > 0)
+        {
+            var sources = groupReply.Attachments.ToDictionary(attachment => attachment.Url, attachment => attachment.Source,
+                StringComparer.Ordinal);
+            var resolved = await ResolveAttachableAsync(groupReply.Attachments.Select(attachment => attachment.Url).ToArray(), ct);
+            var last = messages[^1];
+            var room = AiRequestBudget.InputBudget(config.MaxTokens, config.ContextWindowTokens, config.MaxInputTokens)
+                - AiRequestBudget.Estimate(new AiChatRequest(systemPrompt, [last]));
+            var labels = new List<string>();
+            var images = new List<AiResolvedImage>();
+            foreach (var attachment in resolved)
+            {
+                var label = $"图片 {images.Count + 1} 来自{sources[attachment.Url]}";
+                room -= AiRequestBudget.ImageTokens + label.Length + 1;
+                if (room < 0) break;
+                labels.Add(label);
+                images.Add(attachment.Image);
+            }
+            if (images.Count > 0)
+                messages[^1] = last with { Text = last.Text + "\n" + string.Join('\n', labels), Images = images };
+        }
+
+        return operation.WithUsage(await SendAsync(new AiChatRequest(systemPrompt, messages,
+            FormatSearchReply: formatSearchReply, SearchInput: groupReply.SearchText), config with { }, ct));
+    }
+
     public async Task<AiChatResponse> ChatAsync(
         string systemPrompt,
         List<(string Role, string Content)> conversationHistory,
@@ -290,7 +322,7 @@ public class AiChatService : IAiChatService
             return await SendSingleAsync(request, config, strategy, ct);
 
         var suffix = SearchReplyMarkdown.PromptSuffix;
-        if (WebSearchTrigger.IsImageQuery(request.LastUserText))
+        if (WebSearchTrigger.IsImageQuery(request.SearchText))
             suffix += "\n用户明确想看图。优先检索并引用能展示该主体的真实来源页，例如图集、百科条目或官方介绍。";
         var searchRequest = request with { SystemPrompt = request.SystemPrompt + suffix };
         var response = await SendSingleAsync(searchRequest, config, strategy, ct);
@@ -327,8 +359,8 @@ public class AiChatService : IAiChatService
         if (config.WebSearchImageMode == AiConfig.WebSearchImageModeOff && request.HasImages)
             return (null, true);
         if (string.IsNullOrWhiteSpace(request.SearchQuery)
-            && !WebSearchTrigger.ShouldSearch(request.LastUserText, request.HasImages, intent)
-            && !(request.FormatSearchReply && WebSearchTrigger.IsImageQuery(request.LastUserText)))
+            && !WebSearchTrigger.ShouldSearch(request.SearchText, request.HasImages, intent)
+            && !(request.FormatSearchReply && WebSearchTrigger.IsImageQuery(request.SearchText)))
             // 外搜是首选通道：它判定“不需要检索”时，内建通道也不能自行搜一遍。
             return (null, true);
 
@@ -341,7 +373,7 @@ public class AiChatService : IAiChatService
             ? request.SearchQuery
             : imageContext?.Query;
         if (string.IsNullOrWhiteSpace(query))
-            query = WebSearchTrigger.ExtractQuery(request.LastUserText);
+            query = WebSearchTrigger.ExtractQuery(request.SearchText);
         if (string.IsNullOrWhiteSpace(query)) return (null, true);
 
         WebSearchOutcome outcome;
@@ -550,6 +582,11 @@ public class AiChatService : IAiChatService
 
     private static AiSearchStrategy? ResolveConfiguredStrategy(AiConfig config)
     {
+        if (config.WebSearchEndpoint == OpenAiResponsesSearch.Endpoint)
+            return config.WebSearchShape == OpenAiResponsesSearch.Shape
+                ? new AiSearchStrategy(OpenAiResponsesSearch.Endpoint, OpenAiResponsesSearch.Shape)
+                : null;
+
         if (config.WebSearchEndpoint == "gemini")
             return config.WebSearchShape == "gemini_native"
                 ? new AiSearchStrategy("gemini", "gemini_native")

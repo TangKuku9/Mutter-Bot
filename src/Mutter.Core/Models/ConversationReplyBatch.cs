@@ -4,24 +4,41 @@ namespace Mutter.Core.Models;
 public sealed class ConversationReplyBatch(ChatMessage message, ParsedMessage parsed)
 {
     private const int MaxMessages = 64;
-    private readonly List<ChatMessage> _messages = [message];
-    private readonly List<string> _images = [.. parsed.ImageUrls];
+    private const int MaxGroupMessages = 4;
+    private readonly List<(ChatMessage Message, ParsedMessage Parsed)> _items = [(message, parsed)];
 
-    public IReadOnlyList<ChatMessage> Messages => _messages;
-    public ChatMessage Latest => _messages[^1];
-    public ParsedMessage Input => new()
-    {
-        PlainText = Latest.PlainText,
-        ImageUrls = [.. _images],
-        HasImage = _images.Count > 0
-    };
+    public IReadOnlyList<(ChatMessage Message, ParsedMessage Parsed)> Items => _items;
+    public IReadOnlyList<ChatMessage> Messages => _items.Select(item => item.Message).ToArray();
+    public ChatMessage Latest => _items[^1].Message;
+    public ParsedMessage LatestInput => _items[^1].Parsed;
 
     public bool TryMerge(ConversationReplyBatch other)
     {
-        // 热群持续来消息也不能无限持有输入；满批后正常排下一项。
-        if (_messages.Count + other._messages.Count > MaxMessages) return false;
-        _messages.AddRange(other._messages);
-        _images.AddRange(other._images);
+        if (Latest.GroupId != other.Latest.GroupId || Latest.UserId != other.Latest.UserId) return false;
+        var mergedCount = _items.Count + other._items.Count;
+        if (Latest.GroupId is null)
+        {
+            if (mergedCount > MaxMessages) return false;
+        }
+        else
+        {
+            var reference = LatestInput.Quote?.ReferenceIndex;
+            if (Latest.UserId.Length == 0 || mergedCount > MaxGroupMessages || reference is null ||
+                reference.StartsWith("TMP_", StringComparison.Ordinal) ||
+                reference != other.LatestInput.Quote?.ReferenceIndex ||
+                !IsExplicitSupplement(other.Latest.PlainText) ||
+                _items.Concat(other._items).Sum(item => item.Message.PlainText.Length) > 2400)
+                return false;
+        }
+        _items.AddRange(other._items);
         return true;
+    }
+
+    private static bool IsExplicitSupplement(string text)
+    {
+        var trimmed = text.TrimStart();
+        return trimmed.StartsWith("补充一下", StringComparison.Ordinal) || trimmed.StartsWith("补充说明", StringComparison.Ordinal)
+            || trimmed.StartsWith("再补充", StringComparison.Ordinal) || trimmed.StartsWith("我补充", StringComparison.Ordinal)
+            || trimmed.StartsWith("补充：", StringComparison.Ordinal) || trimmed.StartsWith("补充:", StringComparison.Ordinal);
     }
 }
