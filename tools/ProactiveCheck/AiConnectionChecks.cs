@@ -246,6 +246,31 @@ internal static class AiConnectionChecks
             Require(maskedConnection.ApiKey == AiConnectionStore.SecretMask
                 && maskedConnection.Headers["X-Tenant"] == AiConnectionStore.SecretMask,
                 "connection list must return full masks for key and headers");
+            var revealHeader = await connections.RevealSecret(maskedConnection.Id!, new() { HeaderName = "x-tenant" }, default);
+            Require(revealHeader.Result is OkObjectResult { Value: RevealedSecretDto revealedHeaderDto }
+                && revealedHeaderDto.Value == "tenant-secret",
+                "an explicit reveal returns the saved header value using its HTTP case-insensitive name");
+            var revealKey = await connections.RevealSecret(maskedConnection.Id!, new(), default);
+            Require(revealKey.Result is OkObjectResult { Value: RevealedSecretDto revealedKeyDto }
+                && revealedKeyDto.Value == "rotated-b-secret",
+                "an explicit reveal returns the saved connection key");
+            var revealMissingHeader = await connections.RevealSecret(maskedConnection.Id!, new() { HeaderName = "X-Missing" }, default);
+            var revealMissingConnection = await connections.RevealSecret("missing-connection", new(), default);
+            Require(revealMissingHeader.Result is NotFoundObjectResult
+                && revealMissingConnection.Result is NotFoundResult,
+                "revealing an unknown header or connection never returns a value");
+            var revealBlankHeader = await connections.RevealSecret(maskedConnection.Id!, new() { HeaderName = "   " }, default);
+            Require(revealBlankHeader.Result is BadRequestObjectResult,
+                "an explicitly blank header name must not fall back to revealing the connection key");
+            var afterReveal = await db.AiProviderConnections.AsNoTracking().SingleAsync(c => c.Id == maskedConnection.Id);
+            Require(afterReveal.ApiKey == "rotated-b-secret"
+                && AiConnectionStore.Headers(afterReveal)["X-Tenant"] == "tenant-secret"
+                && afterReveal.Revision == maskedConnection.Revision,
+                "revealing secrets is read-only and does not rotate the connection revision");
+            var stillMasked = (List<AiConnectionDto>)((OkObjectResult)(await connections.List(default)).Result!).Value!;
+            Require(!JsonSerializer.Serialize(stillMasked).Contains("rotated-b-secret", StringComparison.Ordinal)
+                && !JsonSerializer.Serialize(stillMasked).Contains("tenant-secret", StringComparison.Ordinal),
+                "normal connection reads remain masked after a reveal");
             var caseOnly = Copy(maskedConnection);
             caseOnly.Headers = new() { ["x-tenant"] = AiConnectionStore.SecretMask };
             var beforeCase = maskedConnection.Revision;
@@ -477,6 +502,16 @@ internal static class AiConnectionChecks
             using var response = await client.GetAsync($"{address}/api/config/ai");
             Require(response.StatusCode == HttpStatusCode.Unauthorized,
                 "the public web extension must protect API routes with the panel auth middleware");
+            using var revealRequest = new HttpRequestMessage(HttpMethod.Post, $"{address}/api/config/ai/reveal-search-key")
+            {
+                Content = new StringContent("{}", Encoding.UTF8, "application/json")
+            };
+            revealRequest.Headers.Add("X-Mutter-Request", "1");
+            using var revealResponse = await client.SendAsync(revealRequest);
+            Require(revealResponse.StatusCode == HttpStatusCode.Unauthorized,
+                "secret reveal routes must require the same panel authentication as config reads");
+            Require(revealResponse.Headers.CacheControl?.NoStore == true,
+                "secret reveal responses must not be cached");
         }
         finally
         {

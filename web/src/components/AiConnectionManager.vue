@@ -51,9 +51,12 @@
             <p class="connection-hint">{{ draft.protocol === 'gemini' ? '填写原生接口根地址，例如 https://generativelanguage.googleapis.com/v1beta。' : '填写接口根地址，例如 https://api.example.com/v1，程序会追加 /chat/completions。' }}</p>
           </el-form-item>
           <el-form-item label="API Key" for="connection-key">
-            <el-input id="connection-key" v-model="draft.apiKey" type="password" show-password autocomplete="new-password"
-              placeholder="本地无认证接口可留空" />
-            <p class="connection-hint">{{ draft.id ? '保持打码值保留密钥；清空后保存会移除密钥。更新后引用该连接的预设会使用新密钥。' : '密钥保存在当前服务端，页面只回显打码值。' }}</p>
+            <SecretValueInput ref="connectionKeyInput" id="connection-key" v-model="draft.apiKey" aria-label="API Key" described-by="connection-key-help"
+              :disabled="busy"
+              :target-change-value="originOf(draft.apiBaseUrl) === baselineOrigin.value ? SECRET_MASK : ''"
+              :target="`${draft.id || ''}:${draft.apiBaseUrl}:${editorVersion}`"
+              :reveal="revealConnectionKey" placeholder="本地无认证接口可留空" />
+            <p id="connection-key-help" class="connection-hint">{{ draft.id ? '保持打码值保留密钥；清空后保存会移除密钥。点击小眼睛可查看已保存密钥。更新后引用该连接的预设会使用新密钥。' : '密钥保存在当前服务端，页面只回显打码值。' }}</p>
           </el-form-item>
           <div class="connection-model-heading">
             <h4>模型目录 <small>{{ draft.models.length }}</small></h4>
@@ -95,7 +98,10 @@
               <p class="connection-hint">同名请求头会覆盖内置 Authorization / x-goog-api-key。</p>
               <div v-for="(header, index) in headers" :key="header.uid" class="connection-header-row">
                 <el-input v-model="header.name" placeholder="Header 名称" :aria-label="`请求头 ${index + 1} 名称`" />
-                <el-input v-model="header.value" type="password" show-password placeholder="Header 内容" :aria-label="`请求头 ${index + 1} 内容`" />
+                <SecretValueInput v-model="header.value" :aria-label="`请求头 ${index + 1} 内容`" placeholder="Header 内容"
+                  :disabled="busy" :target-change-value="originOf(draft.apiBaseUrl) === baselineOrigin.value ? SECRET_MASK : ''"
+                  :target="`${draft.id || ''}:${draft.apiBaseUrl}:${header.uid}:${header.name}:${editorVersion}`"
+                  :reveal="() => revealConnectionHeader(header)" />
                 <el-button link type="danger" @click="headers.splice(index, 1)">移除</el-button>
               </div>
             </el-collapse-item>
@@ -129,6 +135,7 @@ import {
   filterConnectionModels, groupProviderTemplates, mergeConnectionModelsWithinLimit
 } from '../aiConnections'
 import { safeHttpUrl } from '../aiSettings'
+import SecretValueInput from './SecretValueInput.vue'
 
 const props = defineProps({ modelValue: Boolean, connections: { type: Array, default: () => [] }, templates: { type: Array, default: () => [] } })
 const emit = defineEmits(['update:modelValue', 'update:dirty', 'saved', 'removed'])
@@ -136,6 +143,25 @@ const visible = computed({ get: () => props.modelValue, set: value => emit('upda
 const blank = () => ({ id: null, name: '', templateId: 'custom', protocol: 'openai', apiBaseUrl: '', apiKey: '', timeoutSeconds: 60, defaultModel: '', models: [] })
 const draft = ref(blank()), headers = ref([]), search = ref(''), modelEntry = ref(''), modelSearch = ref(''), advanced = ref([])
 const saving = ref(false), testing = ref(false), discovering = ref(false), error = ref(''), testResult = ref(''), baseline = ref('')
+const editorVersion = ref(0), connectionKeyInput = ref(null)
+// 明文查看只发生在组件内部；编辑目标或草稿重置时立即丢弃，避免带到另一条连接。
+const revealConnectionKey = async () => {
+  const id = draft.value.id
+  if (!id) throw new Error('当前连接尚未保存')
+  if (originOf(draft.value.apiBaseUrl) !== baselineOrigin.value)
+    throw new Error('接口地址已变更，请重新填写 API Key')
+  const { data } = await api.post(`/config/ai/connections/${encodeURIComponent(id)}/reveal-secret`, {}, { skipErrorMessage: true })
+  return data?.value
+}
+const revealConnectionHeader = async header => {
+  const id = draft.value.id, name = String(header.originalName || '').trim()
+  if (!id || !name) throw new Error('当前请求头尚未保存')
+  if (String(header.name).trim().toLowerCase() !== name.toLowerCase()
+    || originOf(draft.value.apiBaseUrl) !== baselineOrigin.value)
+    throw new Error('请求头名称或接口地址已变更，请重新填写')
+  const { data } = await api.post(`/config/ai/connections/${encodeURIComponent(id)}/reveal-secret`, { headerName: name }, { skipErrorMessage: true })
+  return data?.value
+}
 // 请求头行用稳定 uid 作 key：删除中间行时，输入框（尤其密码框的明文状态）跟随所在行而不是位置；
 // payload 只提交 name/value，uid 与 originalName 不会进入请求体。
 let headerUid = 0
@@ -172,6 +198,7 @@ const revealModel = id => {
 const modelSource = row => row.isManual ? '手动' : (row.isBuiltin || selectedTemplate.value?.models?.includes(row.id)) ? '内置' : '获取'
 watch(() => fingerprint(), () => { testResult.value = '' })
 watch(dirty, value => emit('update:dirty', value), { immediate: true })
+watch(() => props.modelValue, value => { if (!value) editorVersion.value++ })
 const originOf = value => {
   try {
     const url = new URL(String(value ?? '').trim())
@@ -204,6 +231,9 @@ watch(() => draft.value.apiBaseUrl, value => {
   ElMessage.warning('接口地址已更换，请重新填写 API Key 与自定义请求头')
 })
 const reset = connection => {
+  // 先取消查看与来源标记，避免 target watcher 把旧目标的掩码写进新连接草稿。
+  connectionKeyInput.value?.hide()
+  editorVersion.value++
   const copy = connection ? JSON.parse(JSON.stringify(connection)) : blank()
   headers.value = Object.entries(copy.headers || {}).map(([name, value]) => makeHeaderRow(name, value, name))
   delete copy.headers
@@ -230,6 +260,7 @@ const canLeave = async () => {
 const beforeClose = async done => {
   if (!(await canLeave())) return
   // 用户已确认放弃草稿：清掉脏标记，避免页面级的离开保护继续拦截路由/关闭标签页
+  editorVersion.value++
   baseline.value = fingerprint()
   done()
 }
@@ -241,6 +272,7 @@ defineExpose({ open, openCreate, dirty })
 const applyTemplate = id => {
   const template = props.templates.find(item => item.id === id)
   if (!template) return
+  editorVersion.value++
   draft.value.name = template.id === 'custom' ? '' : template.name
   draft.value.apiBaseUrl = template.apiBaseUrl || ''
   draft.value.models = (template.models || []).map(id => ({ id, name: id, isManual: false, isBuiltin: true }))
@@ -384,7 +416,7 @@ const removeConnection = async () => {
 .connection-form :deep(.el-select) { width: 100%; }
 .connection-two-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .connection-add-model, .connection-header-row { display: flex; gap: 8px; margin: 10px 0; }
-.connection-header-row > .el-input { min-width: 0; }
+.connection-header-row > .el-input, .connection-header-row > .secret-value-input { min-width: 0; }
 .connection-models { margin: 12px 0 18px; }
 .connection-model-pager { display: flex; justify-content: flex-end; margin: -10px 0 14px; }
 .connection-footer, .connection-footer > div { display: flex; flex-wrap: wrap; gap: 8px; }

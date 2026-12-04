@@ -84,6 +84,32 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
         PresetCount = presetCount, UpdatedAt = c.UpdatedAt, Revision = c.Revision
     };
 
+    /// <summary>
+    /// 明确查看时才回显秘密明文；普通目录和保存响应始终只返回掩码。
+    /// 查询即返回：不修改连接、Revision 或验证状态，值不进入日志。
+    /// </summary>
+    [HttpPost("{id}/reveal-secret")]
+    public async Task<ActionResult<RevealedSecretDto>> RevealSecret(
+        string id, [FromBody] RevealConnectionSecretDto? request, CancellationToken ct)
+    {
+        var connection = await db.AiProviderConnections.AsNoTracking().FirstOrDefaultAsync(c => c.Id == id, ct);
+        if (connection is null) return NotFound();
+
+        var headerName = request?.HeaderName;
+        string? value;
+        if (string.IsNullOrEmpty(headerName)) value = connection.ApiKey;
+        else
+        {
+            headerName = headerName.Trim();
+            if (headerName.Length == 0 || headerName.Length > 100
+                || headerName.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')))
+                return BadRequest(new { error = "请求头名称无效" });
+            value = AiConnectionStore.Headers(connection).GetValueOrDefault(headerName);
+        }
+        if (string.IsNullOrEmpty(value)) return NotFound(new { error = "没有可查看的已保存值" });
+        return Ok(new RevealedSecretDto { Value = value });
+    }
+
     [HttpPost]
     public async Task<ActionResult<AiConnectionDto>> Create(AiConnectionInputDto dto, CancellationToken ct)
     {
