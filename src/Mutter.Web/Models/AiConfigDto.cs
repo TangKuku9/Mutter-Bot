@@ -41,7 +41,7 @@ public class AiConfigInputDto
     public ExternalSearchInputDto? ExternalSearch { get; set; }
 }
 
-/// <summary>独立搜索服务的可写字段。Key 出入面板一律打码，提交打码值=未修改。</summary>
+/// <summary>独立搜索服务的可写字段。普通读写只使用打码值（提交打码值=未修改），已保存明文仅由专用查看接口返回。</summary>
 public class ExternalSearchInputDto
 {
     public bool Enabled { get; set; }

@@ -130,6 +130,16 @@ internal static partial class RuntimeChecks
             // 回显只暴露“已配置”状态：完整掩码，不再给出首尾 4 位。
             Require(retainKey ? response.ExternalSearch!.ApiKey == AiConnectionStore.SecretMask : response.ExternalSearch!.ApiKey.Length == 0,
                 "the returned form accurately shows whether a search key was retained");
+            if (retainKey)
+            {
+                var reveal = await api.RevealSearchKey(default);
+                Require(reveal.Result is OkObjectResult { Value: RevealedSecretDto revealed }
+                    && revealed.Value == currentKey,
+                    "an explicit search-key reveal returns the saved key without changing the masked form response");
+                var revealedEntity = await db.AiConfigs.AsNoTracking().SingleAsync();
+                Require(ExternalSearchJsonCodec.Decode(revealedEntity.ExternalSearchJson) == stored,
+                    "revealing the search key does not change the stored configuration or verification state");
+            }
         }
 
         // 普通表单保存仍支持相同服务商的打码值，不受预设“明确写空”策略影响。
@@ -144,6 +154,24 @@ internal static partial class RuntimeChecks
         }) is NoContentResult, "a normal save still accepts an unchanged masked search key");
         Require(ExternalSearchJsonCodec.Decode((await db.AiConfigs.AsNoTracking().SingleAsync()).ExternalSearchJson).ApiKey == currentKey,
             "a normal save preserves the original search secret");
+        var revealCurrent = await api.RevealSearchKey(default);
+        Require(revealCurrent.Result is OkObjectResult { Value: RevealedSecretDto revealedCurrent }
+            && revealedCurrent.Value == currentKey,
+            "the search-key reveal endpoint returns the current saved value");
+
+        // 无已保存 Key 或 SearXNG（不保留 Key）时没有可查看值，不能回显别的服务商残留。
+        entity.ExternalSearchJson = ExternalSearchJsonCodec.Encode(previous with { ApiKey = string.Empty });
+        await db.SaveChangesAsync();
+        var revealEmpty = await api.RevealSearchKey(default);
+        Require(revealEmpty.Result is NotFoundObjectResult,
+            "a search reveal without a saved key returns not found");
+        entity.ExternalSearchJson = ExternalSearchJsonCodec.Encode(previous with { Provider = "searxng" });
+        await db.SaveChangesAsync();
+        var revealSearxng = await api.RevealSearchKey(default);
+        Require(revealSearxng.Result is NotFoundObjectResult,
+            "SearXNG never reveals a stale key left by an earlier provider");
+        entity.ExternalSearchJson = ExternalSearchJsonCodec.Encode(previous);
+        await db.SaveChangesAsync();
 
         // 普通保存也不能把已存 Key 带去新网关：必须明确重填。
         var moved = await api.UpdateAiConfig(new AiConfigInputDto

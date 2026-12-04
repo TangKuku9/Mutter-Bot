@@ -130,6 +130,18 @@ public partial class ConfigController : ControllerBase
         };
     }
 
+    /// <summary>用户明确点击小眼睛时，才返回当前独立搜索服务已保存的 Key；查看不修改配置或验证时间。</summary>
+    [HttpPost("ai/reveal-search-key")]
+    public async Task<ActionResult<RevealedSecretDto>> RevealSearchKey(CancellationToken ct)
+    {
+        var entity = await _dbContext.AiConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
+        var external = ExternalSearchJsonCodec.Decode(entity?.ExternalSearchJson);
+        if (entity is null || !ExternalSearchConfig.SupportsApiKey(external.Provider)
+            || string.IsNullOrEmpty(external.ApiKey))
+            return NotFound(new { error = "没有可查看的已保存搜索 Key" });
+        return Ok(new RevealedSecretDto { Value = external.ApiKey });
+    }
+
     [HttpPut("ai")]
     public async Task<IActionResult> UpdateAiConfig([FromBody] AiConfigInputDto dto)
     {
