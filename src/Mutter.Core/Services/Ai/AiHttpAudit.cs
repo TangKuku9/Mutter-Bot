@@ -11,7 +11,7 @@ public static class AiHttpAudit
 {
     public static async Task<HttpResponseMessage> SendAsync(HttpClient httpClient, HttpRequestMessage request,
         string model, string transport, CancellationToken ct, IAiCallStore? callStore, ILogger logger,
-        TimeProvider? clock = null, string? purpose = null, string? stage = null)
+        TimeProvider? clock = null, string? purpose = null, string? stage = null, Func<string, CancellationToken, Task>? onText = null)
     {
         var operation = AiCallScope.Current;
         var metadata = operation?.Metadata ?? new();
@@ -29,7 +29,14 @@ public static class AiHttpAudit
         HttpResponseMessage? response = null;
         try
         {
-            response = await httpClient.SendAsync(request, ct);
+            response = await httpClient.SendAsync(request, onText == null
+                ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead, ct);
+            if (onText != null && response.IsSuccessStatusCode &&
+                response.Content.Headers.ContentType?.MediaType?.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                using var streamBody = response.Content;
+                response.Content = await OpenAiEventStream.ReadAsync(streamBody, onText, ct);
+            }
             call.HttpStatus = (int)response.StatusCode;
             call.State = response.IsSuccessStatusCode ? "success" : "http_error";
             var raw = await response.Content.ReadAsStringAsync(ct);

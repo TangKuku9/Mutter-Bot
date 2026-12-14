@@ -81,13 +81,18 @@ public partial class ContextBuilder
         {
             foreach (var message in history.TakeLast(result.EffectiveConfig.MaxContextMessages))
             {
-                var speaker = message.IsBotMessage ? "Mutter 的旧回复" : SpeakerLabel(message, labels);
-                messages.Add(("user", $"【群聊背景】[{speaker}]: {message.PlainText}"));
+                if (message.IsBotMessage)
+                {
+                    var answer = GroupReplyContext.StripSelfLabel(message.PlainText);
+                    if (answer.Length > 0) messages.Add(("assistant", answer));
+                }
+                else
+                    messages.Add(("user", $"【群聊背景】发言人 [{SpeakerLabel(message, labels)}]\n{message.PlainText}"));
             }
         }
 
-        var current = string.Join('\n', batch.Items.Select(item =>
-            $"[{SpeakerLabel(item.Message, labels)}]: {item.Message.PlainText}"));
+        // 一个批次只含同一位群成员的提问与补充，不在每句前重复演示“[昵称]: 台词”。
+        var current = $"提问人 [{SpeakerLabel(latest, labels)}]\n{searchText}";
         if (focus is not null)
         {
             var config = result.EffectiveConfig;
@@ -116,9 +121,10 @@ public partial class ContextBuilder
         var urls = quote.ImageUrls.Count > 0 ? quote.ImageUrls
             : MessageParser.ReadStoredImageUrls(stored?.RawSegmentsJson);
         text = ReferenceText(text);
+        if (stored?.IsBotMessage == true) text = GroupReplyContext.StripSelfLabel(text);
         if (text.Length == 0 && urls.Count == 0) return null;
-        var display = stored is null ? null : stored.IsBotMessage ? "Mutter" : SafeSpeakerName(stored);
-        return new("被引用的消息", display is null ? text : $"[{display}]: {text}", urls, text);
+        if (stored?.IsBotMessage == true) return new("被引用的旧回复", text, urls, text);
+        return new("被引用的消息", stored is null ? text : $"发言人 [{SafeSpeakerName(stored)}]\n{text}", urls, text);
     }
 
     private static async Task<ReplyContextSource?> ResolveMemberTurnAsync(
@@ -136,13 +142,14 @@ public partial class ContextBuilder
 
             var text = ReferenceText(message.PlainText);
             var reply = message.HasAtBot ? await repository.FindDeliveredGroupReplyAsync(groupId, message.MessageId, ct) : null;
+            if (reply is not null) reply = GroupReplyContext.StripSelfLabel(reply);
             if ((text.Length == 0 || IsGroupFollowUp(text)) && quote is null && images.Count == 0 && string.IsNullOrWhiteSpace(reply))
                 continue;
 
             var parts = new List<string>();
             if (text.Length > 0) parts.Add("该成员此前的话\n" + GroupMessageQuote.Clip(text, 950));
             if (quote is { Text.Length: > 0 }) parts.Add("那一轮的引用\n" + GroupMessageQuote.Clip(quote.Text, 950));
-            if (!string.IsNullOrWhiteSpace(reply)) parts.Add("Mutter 当时的回复\n" + GroupMessageQuote.Clip(reply, 850));
+            if (!string.IsNullOrWhiteSpace(reply)) parts.Add("你当时的回复\n" + GroupMessageQuote.Clip(reply, 850));
             var topic = quote?.Topic ?? (IsGroupFollowUp(text) ? reply ?? text : text);
             return new("该成员的上一轮", string.Join("\n\n", parts), images, topic);
         }

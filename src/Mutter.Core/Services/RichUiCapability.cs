@@ -42,7 +42,7 @@ public sealed class RichUiCapability
     public const string CapKeyboard = "keyboard";
     public const string CapInteraction = "interaction";
 
-    private readonly RichUiOptions _opt;
+    private volatile RichUiOptions _opt;
     private GroupMarkdownPolicy _groupMarkdown = GroupMarkdownPolicy.Inherited;
     private readonly ConcurrentDictionary<string, CapState> _states = new()
     {
@@ -63,8 +63,20 @@ public sealed class RichUiCapability
         _opt = options.Value.RichUi;
     }
 
-    /// <summary>原始配置（键盘行列上限、label 上限等约束由调用方读取）。</summary>
+    /// <summary>当前生效的配置（键盘行列上限、label 上限等约束由调用方读取）。</summary>
     public RichUiOptions Options => _opt;
+
+    public void SetReplySettings(QqReplySettings settings) => _opt = _opt with
+    {
+        MessageReference = settings.MessageReference,
+        PrivateTyping = settings.PrivateTyping,
+        PrivateStreaming = settings.PrivateStreaming,
+        SearchCards = settings.SearchCards,
+        Enabled = settings.Enabled,
+        Markdown = settings.Markdown,
+        KeyboardMode = settings.KeyboardMode,
+        InteractionIntent = settings.InteractionIntent
+    };
 
     public GroupMarkdownPolicy GroupMarkdown => Volatile.Read(ref _groupMarkdown);
 
@@ -131,8 +143,9 @@ public sealed class RichUiCapability
     /// <summary>是否使用 &lt;qqbot-at-user&gt; 真实 @ 标签（文本与 markdown 消息均支持，不依赖 markdown）。</summary>
     public bool UseAtTags(string? groupId) => RichEnabled(groupId) && _opt.AtUserTags;
 
-    /// <summary>是否在被动回复上附 message_reference 引用。</summary>
-    public bool UseMessageReference(string? groupId) => RichEnabled(groupId) && _opt.MessageReference;
+    /// <summary>普通文本也可引用，单独受引用开关和群名单控制。</summary>
+    public bool UseMessageReference(string? groupId) => groupId is not null && _opt.MessageReference
+        && (_opt.GroupAllowList.Count == 0 || _opt.GroupAllowList.Contains(groupId));
 
     /// <summary>键盘被拒后是否仍应尝试挂按钮。</summary>
     public bool KeyboardCapabilityIntact(string? groupId) =>

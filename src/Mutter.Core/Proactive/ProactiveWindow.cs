@@ -9,7 +9,7 @@ public readonly record struct ObservedMessage(
 
 /// <summary>
 /// 一次评估的输入快照：攒到的窗口消息 + 最后一条消息的被动回复槽位。
-/// 槽位有时效（官方 5 分钟），故随快照一起带走，避免评估期间被误判为有效。
+/// 槽位有时效（官方 60 分钟），故随快照一起带走，避免评估期间被误判为有效。
 /// </summary>
 public sealed class ProactiveWindow
 {
@@ -23,9 +23,9 @@ public sealed class ProactiveWindow
 
     public required DateTime LastMessageUtcAt { get; init; }
 
-    /// <summary>被动回复槽位是否仍在官方 5 分钟时效内。</summary>
+    /// <summary>被动回复槽位是否仍在官方 60 分钟时效内。</summary>
     public bool PassiveSlotAlive(DateTime utcNow)
-        => !string.IsNullOrEmpty(LastMessageId) && (utcNow - LastMessageUtcAt) < TimeSpan.FromMinutes(5);
+        => !string.IsNullOrEmpty(LastMessageId) && (utcNow - LastMessageUtcAt) < TimeSpan.FromMinutes(60);
 
     /// <summary>
     /// 把已经出现在本窗口里的消息从背景历史中剔除。

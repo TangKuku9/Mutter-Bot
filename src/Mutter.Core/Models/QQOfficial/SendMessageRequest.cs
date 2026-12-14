@@ -13,6 +13,10 @@ public class SendMessageRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Content { get; set; }
 
+    [JsonPropertyName("card")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public object? Card { get; set; }
+
     [JsonPropertyName("msg_type")]
     public int MsgType { get; set; }
 
@@ -49,13 +53,22 @@ public class SendMessageRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public MessageReferenceSpec? MessageReference { get; set; }
 
+    // 仅通过管理员明确确认的公告可以产生全体提醒。
+    private static string NeutralizeAll(string value) => value
+        .Replace("<qqbot-at-everyone", "＜qqbot-at-everyone", StringComparison.OrdinalIgnoreCase)
+        .Replace("@everyone", "＠everyone", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>纯文本消息（msg_type=0）。签名与历史调用点保持一致。</summary>
     public static SendMessageRequest Text(string content, string? msgId, int? msgSeq) =>
-        new() { Content = content, MsgType = 0, MsgId = msgId, MsgSeq = msgSeq };
+        new() { Content = NeutralizeAll(content), MsgType = 0, MsgId = msgId, MsgSeq = msgSeq };
 
     /// <summary>由出站抽象构造实际请求：markdown 优先，且此时必须清空 content。</summary>
     public static SendMessageRequest From(OutboundMessage msg)
     {
+        var reference = msg.RefMessageId is null ? null : new MessageReferenceSpec { MessageId = msg.RefMessageId };
+        if (msg.Card is { } card)
+            return new SendMessageRequest { MsgType = 8, MsgId = msg.MsgId, MsgSeq = msg.MsgSeq,
+                MessageReference = reference, Card = new { type = "tuwen", content = card } };
         if (msg.UseMarkdown)
         {
             return new SendMessageRequest
@@ -63,29 +76,25 @@ public class SendMessageRequest
                 MsgType = 2,
                 Markdown = new MessageMarkdownSpec
                 {
-                    Content = msg.MarkdownText!,
+                    Content = NeutralizeAll(msg.MarkdownText!),
                     ForceVerifyImageResource = msg.ForceVerifyImageResource
                 },
                 Keyboard = msg.Keyboard,          // 键盘只能随 markdown 下发
                 MsgId = msg.MsgId,
                 EventId = msg.EventId,
                 MsgSeq = msg.MsgSeq,
-                MessageReference = msg.RefMessageId is null
-                    ? null
-                    : new MessageReferenceSpec { MessageId = msg.RefMessageId },
+                MessageReference = reference,
             };
         }
 
         return new SendMessageRequest
         {
             MsgType = 0,
-            Content = msg.PlainText ?? string.Empty,
+            Content = (msg.MentionAll ? "<qqbot-at-everyone /> " : "") + NeutralizeAll(msg.PlainText ?? string.Empty),
             MsgId = msg.MsgId,
             EventId = msg.EventId,
             MsgSeq = msg.MsgSeq,
-            MessageReference = msg.RefMessageId is null
-                ? null
-                : new MessageReferenceSpec { MessageId = msg.RefMessageId },
+            MessageReference = reference,
         };
     }
 }

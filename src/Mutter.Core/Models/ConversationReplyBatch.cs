@@ -18,7 +18,8 @@ public sealed class ConversationReplyBatch(ChatMessage message, ParsedMessage pa
         var mergedCount = _items.Count + other._items.Count;
         if (Latest.GroupId is null)
         {
-            if (mergedCount > MaxMessages) return false;
+            if (mergedCount > MaxMessages || LatestInput.Quote != null || other.LatestInput.Quote != null)
+                return false;
         }
         else
         {

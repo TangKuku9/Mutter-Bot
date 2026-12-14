@@ -15,6 +15,7 @@ public interface IMessageRepository
     /// <summary>某个私聊对象的双向历史。since 用于丢弃早已断档的旧话题，避免污染新对话。</summary>
     Task<List<ChatMessage>> GetPrivateHistoryAsync(
         string userId, int limit = 20, DateTime? since = null, CancellationToken ct = default);
+    Task StartPrivateConversationAsync(string userId, long commandRowId, CancellationToken ct = default);
     Task<bool> IsMessageIdExistsAsync(string messageId, CancellationToken ct = default);
 
     /// <summary>

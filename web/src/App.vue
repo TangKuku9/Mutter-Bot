@@ -11,7 +11,7 @@
           </div>
           <div class="panel-topbar-actions">
             <router-link to="/about" class="panel-settings-link"><el-icon><Brush /></el-icon><span>面板设置</span></router-link>
-            <span class="panel-status" :class="connectionState" role="status"><span class="connection-dot" :class="connectionState" aria-hidden="true"></span>{{ connectionText }}</span>
+            <span class="panel-status" :class="botReadiness.state" role="status"><span class="connection-dot" :class="botReadiness.state" aria-hidden="true"></span>机器人{{ botReadiness.text }}</span>
           </div>
         </header>
         <main id="panel-main" class="panel-main" tabindex="-1">
@@ -30,22 +30,19 @@
 </template>
 
 <script setup>
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
+import { ref, watch, onMounted, onUnmounted } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { useRoute } from 'vue-router'
 import { Menu, Brush } from '@element-plus/icons-vue'
 import PanelNavigation from './components/PanelNavigation.vue'
-import { botStatus } from './botStatus'
+import { botReadiness, refreshBotStatus, updateBotConnection } from './botStatus'
 import { useVisiblePolling } from './useVisiblePolling'
 import { subscribeRealtime } from './realtime'
-import api from './api'
 import { appVersion } from './version'
 
 const route = useRoute()
 const mobileMenuOpen = ref(false)
 const focusMain = () => { document.getElementById('panel-main')?.focus() }
-const connectionState = computed(() => botStatus.stale ? 'unknown' : botStatus.data.isConnected ? 'online' : 'offline')
-const connectionText = computed(() => botStatus.stale ? '状态待更新' : botStatus.data.isConnected ? 'Bot 在线' : 'Bot 离线')
 const mobileViewport = window.matchMedia('(max-width: 900px)')
 const viewportChanged = () => { if (!mobileViewport.matches) mobileMenuOpen.value = false }
 // Only close after successful navigation; an unsaved-changes guard may cancel it.
@@ -54,21 +51,11 @@ watch(() => route.fullPath, () => {
   document.getElementById('panel-main')?.scrollTo({ top: 0 })
 }, { flush: 'post' })
 let unsubscribe = null
-let pushRevision = 0
-
-const poll = async (signal) => {
-  const revision = pushRevision
-  try {
-    const { data } = await api.get('/status', { signal, skipErrorMessage: true })
-    if (revision === pushRevision) { botStatus.data = data; botStatus.stale = false }
-  } catch { if (!signal.aborted) botStatus.stale = true }
-}
-
-const refreshStatus = useVisiblePolling(poll, 10000)
+const refreshStatus = useVisiblePolling(refreshBotStatus, 10000)
 onMounted(() => {
   mobileViewport.addEventListener('change', viewportChanged)
   unsubscribe = subscribeRealtime({
-    ConnectionStatusChanged: (connected) => { pushRevision++; botStatus.data.isConnected = connected; botStatus.stale = false },
+    ConnectionStatusChanged: updateBotConnection,
     Resync: refreshStatus
   })
 })

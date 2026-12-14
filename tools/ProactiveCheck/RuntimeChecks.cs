@@ -32,7 +32,7 @@ using Mutter.Web.Services;
 /// <summary>只使用合成标识符、临时 SQLite 和假 HTTP，不读取部署数据或访问外部服务。</summary>
 internal static partial class RuntimeChecks
 {
-    public static async Task<bool> RunAsync(bool memoryOnly = false, bool chatHistoryOnly = false)
+    public static async Task<bool> RunAsync(bool memoryOnly = false, bool chatHistoryOnly = false, bool qqOnly = false)
     {
         var ok = true;
         foreach (var (name, run) in new (string, Func<Task>)[]
@@ -42,12 +42,18 @@ internal static partial class RuntimeChecks
             ("上游健康降级、滞回与恢复", UpstreamHealthAsync),
             ("同会话排队回复合并", CoalescingAsync),
             ("合并消息的真实上下文、图片与投递关联", CoalescedInputsAsync),
+            ("QQ 群 @ 对话角色、署名清洗和历史隔离", QqMentionSpeakerAsync),
+            ("QQ 群 @ 可见引用、索引选择和安全降级", QqMentionReferenceAsync),
+            ("QQ 群 @ 优先于同群排队与执行中的择机评估", QqMentionPriorityAsync),
+            ("QQ 群 @ 抢占模型调用并保留已开始的投递", QqMentionPreemptionAsync),
             ("群 @ 引用正文、附件、重复事件与投递关联", GroupMentionQuotesAsync),
             ("群 @ 引用索引、旧库、跨群隔离与缺引用澄清", GroupMentionQuoteHistoryAsync),
             ("群 @ 短追问、同名成员、历史图片与记忆主题", GroupMentionFollowUpsAsync),
             ("群 @ 历史保留文字相同的独立消息", GroupMentionRepeatedHistoryAsync),
+            ("群 @ 与私聊各自按来源消息投递相同回复", RepliesBySourceAsync),
             ("过期任务领取与满队列合并", CoalescingAdmissionAsync),
             ("协议回退健康判定与 Retry-After 两种格式", UpstreamTransportHealthAsync),
+            ("前台模型限流重试、生成预算与取消", ForegroundRateLimitRetryAsync),
             ("主动评估冷却探测与无前台流量恢复", ProactiveRecoveryAsync),
             ("单次尝试预算与健康上报", AttemptBudgetAsync),
             ("模型协议、结构化用量与错误重试政策", ModelContractsAsync),
@@ -80,6 +86,13 @@ internal static partial class RuntimeChecks
             ("观察窗口快照的群级隐私与门禁边界", SnapshotPolicyAsync),
             ("排队消息历史边界与上一轮回复", TurnHistoryAsync),
             ("完整消息管线串行回复与持久化", MessagePipelineAsync),
+            ("QQ 新事件、权限与公告隔离", QqCommunityChecksAsync),
+            ("QQ 回复设置即时生效、重启订阅与恢复默认值", QqReplySettingsAsync),
+            ("QQ 单聊流式投递、失败与回执", QqStreamChecksAsync),
+            ("QQ 菜单、图文和身份信息", QqPublishingChecksAsync),
+            ("聊天指令权限、群设置与 QQ Markdown 降级", BotCommandRoutingAsync),
+            ("聊天指令群摘要与显式联网搜索", BotCommandAiToolsAsync),
+            ("私聊新对话与已排队回复的上下文隔离", BotCommandPrivateResetAsync),
             ("跨群主动日限的原子预占", ProactiveReservationAsync),
             ("旧模型升级幂等与数据保留", SchemaAsync),
             ("聊天历史查找、稳定分页、精确决策关联与旧库兼容", ChatTimelineAsync),
@@ -112,11 +125,14 @@ internal static partial class RuntimeChecks
             ("运行账本保留策略与累计统计事务", RetentionAsync),
             ("空回执归档幂等与决策阶段计数兼容", ReviewBoundariesAsync),
             ("网关重连缓冲、恢复序号与关闭排空", GatewayHandoffAsync),
+            ("QQ 启动退避、面板可用性与实际监听端口", GatewayStartupAsync),
+            ("QQ 令牌凭据错误与退避期间取消", GatewayTokenRetryBoundariesAsync),
             ("真实宿主停机关闭入口与排空", HostShutdownAsync),
             ("新装预算默认值与旧配置保留", BudgetDefaultsAsync),
             ("高负载运行列表保留正在执行任务", RuntimeTaskOrderingAsync)
         })
         {
+            if (qqOnly && !run.Method.Name.StartsWith("Qq", StringComparison.Ordinal)) continue;
             if (memoryOnly && !run.Method.Name.StartsWith("AutomaticMemory", StringComparison.Ordinal)) continue;
             if (chatHistoryOnly && run.Method.Name is not (nameof(ChatTimelineAsync) or nameof(TimelineScaleAsync)
                 or nameof(ChatTimelineHotGroupAsync))) continue;
@@ -551,7 +567,7 @@ internal static partial class RuntimeChecks
 
     private static OutgoingReply Reply(string group = "GROUP", bool proactive = false) => new()
     {
-        GroupId = group, BotId = "BOT", ReplyToMessageId = "synthetic-message", Content = "合成回复",
+        GroupId = group, BotId = "BOT", ReplyToMessageId = $"synthetic-{Guid.NewGuid():N}", Content = "合成回复",
         IsProactive = proactive, Model = "synthetic-model", PromptTokens = 11, CompletionTokens = 7
     };
 
@@ -560,8 +576,15 @@ internal static partial class RuntimeChecks
         await using var env = await TestEnvironment.CreateAsync();
         var dispatcher = env.Services.GetRequiredService<ReplyDispatcher>();
         env.Api.Passive = _ => throw new HttpRequestException("synthetic lost receipt");
-        var unknown = await dispatcher.SendAsync(Reply(), true);
+        var original = Reply();
+        var unknown = await dispatcher.SendAsync(original, true);
         Require(unknown.State == DeliveryStates.Unknown && env.Api.ActiveCalls == 0, "uncertain passive result must not fall back");
+        var replay = Reply();
+        replay.ReplyToMessageId = original.ReplyToMessageId;
+        replay.Content = "新的模型输出";
+        var duplicate = await dispatcher.SendAsync(replay, true);
+        Require(duplicate.Detail == ProactiveOutcomes.SkippedDuplicate && env.Api.PassiveCalls == 1,
+            "the same source must not send again after losing its receipt, even if the regenerated text differs");
         using (var scope = env.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -647,6 +670,47 @@ internal static partial class RuntimeChecks
             "an uncertain Markdown receipt must never be replayed");
     }
 
+    private static async Task QqReplySettingsAsync()
+    {
+        await using var env = await TestEnvironment.CreateAsync(legacy: true);
+        var rich = env.Services.GetRequiredService<RichUiCapability>();
+        var store = env.Services.GetRequiredService<QqReplySettingsStore>();
+        var controller = new QqReplySettingsController(store, rich);
+        await store.StartAsync(default);
+        var defaults = store.Current;
+        Require(!store.HasOverride && rich.UseMessageReference("GROUP") && !rich.UseMessageReference("OTHER"),
+            "初始引用沿用配置文件及白名单");
+        Require(await controller.Save(defaults with { KeyboardMode = "invalid" }, default) is BadRequestObjectResult
+            && !store.HasOverride, "拒绝无效模式，不修改设置");
+        var saved = defaults with
+        {
+            MessageReference = false, PrivateTyping = false, PrivateStreaming = false, SearchCards = false,
+            InteractionIntent = true, KeyboardMode = "Callback", Enabled = false, Markdown = false
+        };
+        await controller.Save(saved, default);
+        Require(store.HasOverride && store.RestartRequired && !rich.UseMessageReference("GROUP")
+            && !rich.Options.PrivateTyping && !rich.Options.PrivateStreaming && !rich.Options.SearchCards
+            && !rich.Options.Enabled && !rich.Options.Markdown && !rich.InteractionEventsReady, "仅订阅等待重启");
+        saved = saved with { Enabled = true, Markdown = true };
+        await controller.Save(saved, default);
+        Require(rich.EffectiveKeyboardMode("GROUP") == GameKeyboardMode.Command, "尚未订阅时回退到指令按钮");
+
+        var options = env.Services.GetRequiredService<IOptions<MutterOptions>>();
+        var scopes = env.Services.GetRequiredService<IServiceScopeFactory>();
+        var restarted = new RichUiCapability(options);
+        using var restored = new QqReplySettingsStore(scopes, restarted);
+        await restored.StartAsync(default);
+        Require(restored.Current == saved && !restored.RestartRequired
+            && restarted.EffectiveKeyboardMode("GROUP") == GameKeyboardMode.Callback
+            && !restarted.RichEnabled("OTHER"), "启动时加载覆盖值并保留白名单");
+        await new QqReplySettingsController(restored, restarted).Reset(default);
+        Require(restored.Current == defaults && !restored.HasOverride && restored.RestartRequired
+            && restarted.UseMessageReference("GROUP") && restarted.InteractionEventsReady, "恢复启动配置，订阅延迟切换");
+        using var reset = new QqReplySettingsStore(scopes, new RichUiCapability(options));
+        await reset.StartAsync(default);
+        Require(!reset.HasOverride && !reset.RestartRequired && reset.Current == defaults, "重启确认已删除覆盖值");
+    }
+
     private static async Task GroupMarkdownSettingsAsync()
     {
         await using var env = await TestEnvironment.CreateAsync(legacy: true);
@@ -711,7 +775,7 @@ internal static partial class RuntimeChecks
                 """)
         });
         env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("""
-            # 大熊猫
+            ［Mutter］: # 大熊猫
 
             - **特征**：黑白相间。
             ![忽略模型图片](https://example.net/invented.png)
@@ -741,7 +805,7 @@ internal static partial class RuntimeChecks
         Require(wire.MsgType == 2 && wire.MsgId == "synthetic-at" && wire.Content is null
             && wire.Markdown is { ForceVerifyImageResource: true }, "同一条 QQ 被动 Markdown 启用严格图片校验");
         var markdown = wire.Markdown!.Content;
-        Require(markdown.Contains("# 大熊猫\n\n- **特征**") && markdown.Contains("https://example.org/source")
+        Require(markdown.StartsWith("# 大熊猫\n\n- **特征**", StringComparison.Ordinal) && markdown.Contains("https://example.org/source")
             && markdown.Contains("![检索配图](https://cdn.example.org/panda.png)")
             && !markdown.Contains("example.net") && !markdown.Contains("127.0.0.1"),
             "保留排版和可核对来源，只嵌入提供方的合格图片");
@@ -1056,6 +1120,7 @@ internal static partial class RuntimeChecks
         public TestClock Clock { get; } = new();
         public FakeApi Api { get; } = new();
         public FakeHttp Http { get; } = new();
+        public FakeHttp QqHttp { get; } = new();
         public FakeHttp SearchHttp { get; } = new();
         public FakeHttp PreviewHttp { get; } = new();
         public FakeHttp StickerHttp { get; } = new();
@@ -1069,7 +1134,7 @@ internal static partial class RuntimeChecks
             MaxTokens = 512, SystemPrompt = "合成测试系统提示"
         };
 
-        public static async Task<TestEnvironment> CreateAsync(bool legacy = false)
+        public static async Task<TestEnvironment> CreateAsync(bool legacy = false, bool wireQq = false)
         {
             var env = new TestEnvironment();
             try
@@ -1083,7 +1148,12 @@ internal static partial class RuntimeChecks
                 });
                 services.AddCoreServices().AddInfrastructureServices();
                 services.AddSingleton<TimeProvider>(env.Clock);
-                services.AddSingleton<IQqBotApiService>(env.Api);
+                if (wireQq)
+                {
+                    services.AddHttpClient<AccessTokenManager>().ConfigurePrimaryHttpMessageHandler(() => env.QqHttp);
+                    services.AddHttpClient<QqBotApiService>().ConfigurePrimaryHttpMessageHandler(() => env.QqHttp);
+                }
+                else services.AddSingleton<IQqBotApiService>(env.Api);
                 services.AddSingleton<INotificationService, FakeNotifications>();
                 services.AddSingleton<IAiImageResolver>(env.Images);
                 services.AddDbContext<AppDbContext>(o => o.UseSqlite($"Data Source={env._file};Pooling=False").AddInterceptors(env.Faults));
@@ -1101,13 +1171,13 @@ internal static partial class RuntimeChecks
                 {
                     var script = db.Database.GenerateCreateScript();
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "CREATE TABLE \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|AiUsageArchives|GroupMemoryItems|GroupMemoryLearningStates|GroupMarkdownSettings)\" \\([\\s\\S]*?\\);", "");
+                        "CREATE TABLE \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|AiUsageArchives|GroupMemoryItems|GroupMemoryLearningStates|GroupMarkdownSettings|QqReplySettings|QqGroups|QqFeedbacks|QqProfiles|PrivateConversationBoundaries)\" \\([\\s\\S]*?\\);", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
                         "CREATE INDEX [^;]*ON \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|GroupMemoryItems|GroupMemoryLearningStates)\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
                         "CREATE INDEX \"IX_ChatMessages_GroupId_QqMessageIndex\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson|IsCommand)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
                     await db.Database.ExecuteSqlRawAsync(script);
                     await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"StickerAssets\" DROP COLUMN \"VisualFingerprint\"");
                     await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"GroupConfigs\" DROP COLUMN \"StickerSource\"");

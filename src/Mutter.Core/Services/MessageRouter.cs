@@ -20,11 +20,11 @@ public class MessageRouter
     /// 全量消息模式下每条消息都要过这里，合并查询避免读两遍库。
     /// </summary>
     /// <param name="content">
-    /// 消息原文。全量模式下平台不再单独下发 @ 事件，事件类型里的"@ 了 bot"丢了，
-    /// 只能从 content 里的 &lt;@识别码&gt; 判回来（识别码在面板按群配置）。
+    /// 全量事件缺少单独的 @ 事件时，优先使用 mentions.is_you。
+    /// 缺少结构化信息时从 content 里的 &lt;@识别码&gt; 判回来（识别码在面板按群配置）。
     /// </param>
     public async Task<GroupRoute> RouteGroupAsync(
-        string groupOpenId, bool isAtBot, string? content = null, CancellationToken ct = default)
+        string groupOpenId, bool isAtBot, string? content = null, CancellationToken ct = default, bool explicitCommand = false, bool allowLegacyMention = true)
     {
         using var scope = _scopeFactory.CreateScope();
         var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
@@ -48,12 +48,13 @@ public class MessageRouter
             return new GroupRoute(false, false, null);
         }
 
-        // 识别码配了才认：没配时宁可少回话，也不能把 @ 群友的消息当成 @ 机器人
-        var mentionCode = !isAtBot && BotMention.IsMentioned(content, config.BotMentionOpenId)
+        // 结构化信息缺失时才尝试兼容旧格式。
+        var mentionCode = allowLegacyMention && !isAtBot && BotMention.IsMentioned(content, config.BotMentionOpenId)
             ? config.BotMentionOpenId
             : null;
 
-        if (isAtBot || mentionCode is not null) return new GroupRoute(true, false, mentionCode, config.AutoCollectStickers);
+        if (isAtBot || mentionCode is not null || explicitCommand)
+            return new GroupRoute(true, false, mentionCode, config.AutoCollectStickers);
 
         // 非 @ 消息只有两种归宿：围观档落库，以及被择机窗口采集。要不要说话由 AI 判时机，
         // 不再有“命中关键词就接话”这种无判断的旁路（它曾与择机共用同一被动槽位造成二次回复）。

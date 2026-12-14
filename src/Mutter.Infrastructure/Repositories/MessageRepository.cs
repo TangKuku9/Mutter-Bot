@@ -20,7 +20,17 @@ public class MessageRepository : IMessageRepository
     public async Task SaveMessageAsync(ChatMessage message, CancellationToken ct = default)
     {
         _dbContext.ChatMessages.Add(message);
+        if (_dbContext.Database.CurrentTransaction != null)
+        {
+            await _dbContext.SaveChangesAsync(ct);
+            return;
+        }
+
+        // 消息接收与配置保存、回复记账在不同队列阶段发生。旧库的 SQLite 回滚日志模式下，
+        // 显式事务在写入前等待写锁，避免 INSERT RETURNING 结束时隐式提交直接报忙。
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         await _dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     public async Task SaveMessagesAsync(IEnumerable<ChatMessage> messages, CancellationToken ct = default)
@@ -94,7 +104,7 @@ public class MessageRepository : IMessageRepository
     {
         var boundary = ConversationTurnScope.Current?.CreatedAt;
         var boundaryId = await CurrentTurnRowIdAsync(ct);
-        return _dbContext.ChatMessages.AsNoTracking().Where(m => m.ChatType == 0 && m.GroupId == groupId)
+        return _dbContext.ChatMessages.AsNoTracking().Where(m => m.ChatType == 0 && m.GroupId == groupId && !m.IsCommand)
             .Where(m => boundary == null || m.IsBotMessage
                 || (boundaryId != null ? m.Id <= boundaryId : m.CreatedAt <= boundary));
     }
@@ -106,8 +116,12 @@ public class MessageRepository : IMessageRepository
         // 于是它替自己编出上一轮答过什么（线上真实后果：对方只说了句「咕咕嘎嘎」，
         // bot 回「催啥催嘛我这转半天打不开」——它在回答一个不存在的追问）。
         // bot 行的 UserId 是 bot 自己，所以按 PeerUserId 认领对话对象，避免把对 A 说的话带进 B 的上下文。
-        var query = _dbContext.ChatMessages.AsNoTracking().Where(m => m.ChatType == 1 &&
+        var query = _dbContext.ChatMessages.AsNoTracking().Where(m => m.ChatType == 1 && !m.IsCommand &&
             (m.UserId == userId && !m.IsBotMessage || m.IsBotMessage && m.PeerUserId == userId));
+        var reset = await _dbContext.PrivateConversationBoundaries.AsNoTracking()
+            .SingleOrDefaultAsync(b => b.UserId == userId, ct);
+        if (reset is not null)
+            query = query.Where(m => m.Id > (m.IsBotMessage ? reset.ReplyThroughRowId : reset.InputThroughRowId));
 
         if (since is not null)
             query = query.Where(m => m.CreatedAt >= since);
@@ -125,6 +139,20 @@ public class MessageRepository : IMessageRepository
             .OrderBy(m => m.CreatedAt)
             .ThenBy(m => m.Id)
             .ToListAsync(ct);
+    }
+
+    public async Task StartPrivateConversationAsync(string userId, long commandRowId, CancellationToken ct = default)
+    {
+        // 命令排在此前的回复之后执行。用户消息按命令行截断，已投递的旧回复则按执行时的行截断。
+        // 因此，即便旧回复在 /new 入库后才发出，也不会出现在新对话，排队中的新问题仍可保留。
+        await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "PrivateConversationBoundaries" ("UserId", "InputThroughRowId", "ReplyThroughRowId")
+            VALUES ({userId}, {commandRowId}, (SELECT COALESCE(MAX("Id"), 0) FROM "ChatMessages"))
+            ON CONFLICT ("UserId") DO UPDATE SET
+                "InputThroughRowId" = excluded."InputThroughRowId",
+                "ReplyThroughRowId" = excluded."ReplyThroughRowId"
+            WHERE excluded."InputThroughRowId" > "PrivateConversationBoundaries"."InputThroughRowId";
+            """, ct);
     }
 
     public async Task<bool> IsMessageIdExistsAsync(string messageId, CancellationToken ct = default)
@@ -147,6 +175,7 @@ public class MessageRepository : IMessageRepository
                 .SetProperty(m => m.QqMessageIndex, m => mention.QqMessageIndex ?? m.QqMessageIndex)
                 .SetProperty(m => m.QuotedContextJson, m => mention.QuotedContextJson ?? m.QuotedContextJson)
                 .SetProperty(m => m.PlainText, mention.PlainText)
+                .SetProperty(m => m.IsCommand, m => m.IsCommand || mention.IsCommand)
                 .SetProperty(m => m.HasImage, m => mention.HasImage || m.HasImage)
                 .SetProperty(m => m.RawSegmentsJson, m => mention.HasImage ? mention.RawSegmentsJson : m.RawSegmentsJson), ct);
     }

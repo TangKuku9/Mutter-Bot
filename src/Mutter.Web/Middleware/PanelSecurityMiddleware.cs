@@ -24,7 +24,7 @@ public sealed class PanelSecurityMiddleware(RequestDelegate next)
             headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
             headers["Cross-Origin-Resource-Policy"] = "same-origin";
             headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                + $"img-src 'self' data:; font-src 'self' data:; connect-src 'self' {socketOrigin}; "
+                + $"img-src 'self' data: https://*.qlogo.cn; font-src 'self' data:; connect-src 'self' {socketOrigin}; "
                 + "base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'";
             if (request.IsHttps) headers.StrictTransportSecurity = "max-age=31536000";
             if (PanelRequestSecurity.IsApi(request.Path) || PanelRequestSecurity.IsHub(request.Path)

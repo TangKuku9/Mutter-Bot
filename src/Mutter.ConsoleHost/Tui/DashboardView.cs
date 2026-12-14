@@ -72,7 +72,7 @@ public sealed class DashboardView : View
             Width = Dim.Fill() - 1,
             Height = 8
         };
-        _webPanel = new Label("  Web 面板: http://localhost:5188")
+        _webPanel = new Label("  Web 面板: —")
         {
             X = 0, Y = 0, Width = Dim.Fill(),
             ColorScheme = MainTuiApp.YellowScheme
@@ -102,8 +102,8 @@ public sealed class DashboardView : View
     {
         var connected = _serviceManager.IsGatewayConnected;
         _connStatus.Text = connected
-            ? "  状态: ● 已连接  (QQ Gateway 正常运行)"
-            : "  状态: ○ 未连接  (正在重连...)";
+            ? "  机器人: ● 已就绪"
+            : "  机器人: ○ 未就绪";
         _connStatus.ColorScheme = connected ? MainTuiApp.GreenScheme : MainTuiApp.RedScheme;
 
         var (botId, botName) = _serviceManager.BotInfo;
@@ -113,6 +113,7 @@ public sealed class DashboardView : View
         var uptime = DateTime.UtcNow - _serviceManager.StartTime;
         _uptime.Text = $"  运行时间: {(int)uptime.TotalHours}h {uptime.Minutes}m {uptime.Seconds}s";
 
+        _webPanel.Text = $"  Web 面板: {_serviceManager.WebPanelAddresses}";
         _dbPath.Text = $"  数据库:   {Path.Combine(AppContext.BaseDirectory, "mutter-bot.db")}";
         _logPath.Text = $"  日志文件: {Path.Combine(AppContext.BaseDirectory, "logs", "bot.log")}";
 

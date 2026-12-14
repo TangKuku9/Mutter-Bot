@@ -139,8 +139,13 @@ public class MessageReferenceSpec
 /// 出站消息的统一抽象：由调用方（游戏层 / 事件层）构造，API 客户端据此决定 msg_type。
 /// MarkdownText 非空即走 msg_type=2（此时 PlainText 被忽略，仅作降级备份随包携带）。
 /// </summary>
+public sealed record SearchCard(string Title, string Description, string Url,
+    [property: JsonPropertyName("pic_url")] string PicUrl);
+
 public sealed record OutboundMessage
 {
+    public SearchCard? Card { get; init; }
+    public bool MentionAll { get; init; }
     /// <summary>纯文本正文（msg_type=0），同时是 markdown 被拒时的降级内容。</summary>
     public string? PlainText { get; init; }
 
@@ -153,7 +158,7 @@ public sealed record OutboundMessage
     /// <summary>按钮键盘。官方约束：只能挂在 markdown 消息上。</summary>
     public KeyboardSpec? Keyboard { get; init; }
 
-    /// <summary>被动回复的消息 ID（5 分钟有效、每条最多回复 5 次）。</summary>
+    /// <summary>被动回复的消息 ID（群聊与单聊 60 分钟有效，次数依场景和身份而定）。</summary>
     public string? MsgId { get; init; }
 
     /// <summary>被动回复的事件 ID（INTERACTION_CREATE 等），与 MsgId 二选一。</summary>
@@ -164,12 +169,12 @@ public sealed record OutboundMessage
     /// <summary>引用回复的消息索引，null 表示不引用。</summary>
     public string? RefMessageId { get; init; }
 
-    /// <summary>是否主动消息（无 msg_id / event_id）。主动消息受月度配额限制。</summary>
+    /// <summary>是否主动消息（无 msg_id / event_id）。主动消息受平台频控限制。</summary>
     public bool IsActive => MsgId is null && EventId is null;
 
     public bool UseMarkdown => !string.IsNullOrEmpty(MarkdownText);
 
-    public int MsgType => UseMarkdown ? 2 : 0;
+    public int MsgType => Card != null ? 8 : UseMarkdown ? 2 : 0;
 
     public static OutboundMessage Text(string plain, string? msgId = null, int? msgSeq = null) =>
         new() { PlainText = plain, MsgId = msgId, MsgSeq = msgSeq };

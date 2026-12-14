@@ -45,7 +45,9 @@ internal static partial class RuntimeChecks
         Require(queue.Snapshot().Coalesced == 0, "identical text aimed at different references must get distinct work");
         await DrainMentionQueueAsync(queue);
 
-        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 3, "stable event identity deduplicates delivery; identical replies to distinct @ messages are sent");
+        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 1 && env.Api.PassiveRichCalls == 2
+            && env.Api.RichMessages.Select(m => m.RefMessageId).SequenceEqual(["REFIDX_delivery_blue", "REFIDX_delivery_red"]),
+            "reply once per current @, never quote the nested message on behalf of the bot");
         var first = ReadMentionRequest(env.Http.Requests[0]);
         var second = ReadMentionRequest(env.Http.Requests[1]);
         var third = ReadMentionRequest(env.Http.Requests[2]);
@@ -113,7 +115,9 @@ internal static partial class RuntimeChecks
             reference: "TMP_full", elements: [new() { Content = "随后收到的引用内容" }]));
         await DrainMentionQueueAsync(env.Services.GetRequiredService<ConversationWorkQueue>());
 
-        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 5, "missing or foreign quotes clarify locally, with a separate reply for every @");
+        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 4 && env.Api.PassiveRichCalls == 1
+            && env.Api.RichMessages.Single().RefMessageId == "REFIDX_full_alias",
+            "missing or foreign quotes clarify locally, promoted mention keeps the current reference index");
         var referenced = ReadMentionRequest(env.Http.Requests[0]);
         var bot = ReadMentionRequest(env.Http.Requests[1]);
         var promoted = ReadMentionRequest(env.Http.Requests[2]);
@@ -209,6 +213,39 @@ internal static partial class RuntimeChecks
         var context = await env.Services.GetRequiredService<IContextBuilder>().BuildGroupContextAsync("GROUP", current.PlainText, current.UserName);
         Require(context.Messages.Count(message => message.Content == "[同名]: 继续") == 2,
             "equal display text from two distinct stored rows must survive the history boundary");
+    }
+
+    private static async Task RepliesBySourceAsync()
+    {
+        foreach (var isPrivate in new[] { false, true })
+        {
+            await using var env = await TestEnvironment.CreateAsync();
+            var handler = env.Services.GetRequiredService<MessageEventHandler>();
+            var queue = env.Services.GetRequiredService<ConversationWorkQueue>();
+            QqDispatch Input(string id, string text) => isPrivate
+                ? new("C2C_MESSAGE_CREATE", id, 1, JsonSerializer.SerializeToElement(new C2cMessageEvent
+                {
+                    Id = id, Content = text, Author = new() { UserOpenid = "USER" }
+                }))
+                : MentionEvent(id, "USER", "合成用户", text);
+
+            var first = Input("source-one", "蓝湾展览什么时候开门？");
+            await handler.HandleDispatchAsync(first);
+            await handler.HandleDispatchAsync(first);
+            if (isPrivate) queue.TryEnqueue("u:USER", _ => Task.CompletedTask);
+            await handler.HandleDispatchAsync(Input("source-two", "蓝湾展览什么时候开门？"));
+            if (isPrivate) queue.TryEnqueue("u:USER", _ => Task.CompletedTask);
+            await handler.HandleDispatchAsync(Input("source-three", "红桥影院什么时候开门？"));
+            await DrainMentionQueueAsync(queue);
+
+            using var scope = env.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var replies = await db.OutgoingReplies.OrderBy(r => r.ReplyToMessageId).ToListAsync();
+            Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 3
+                && replies.Select(r => r.ReplyToMessageId).SequenceEqual(["source-one", "source-three", "source-two"])
+                && replies.All(r => r is { Content: "合成回复", State: DeliveryStates.Sent }),
+                "equal questions with different IDs and equal answers all get deliveries; a repeated ID is handled once");
+        }
     }
 
     private static QqDispatch MentionEvent(string id, string member, string nickname, string text, string? index = null,

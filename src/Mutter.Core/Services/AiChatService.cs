@@ -85,7 +85,7 @@ public class AiChatService : IAiChatService
         }
 
         return operation.WithUsage(await SendAsync(new AiChatRequest(systemPrompt, messages,
-            FormatSearchReply: formatSearchReply, SearchInput: groupReply.SearchText), config with { }, ct));
+            FormatSearchReply: formatSearchReply, SearchInput: groupReply.SearchText, IsGroupMention: true), config with { }, ct));
     }
 
     public async Task<AiChatResponse> ChatAsync(
@@ -130,7 +130,8 @@ public class AiChatService : IAiChatService
             .ToList();
 
         return operation.WithUsage(await SendAsync(
-            new AiChatRequest(systemPrompt, messages, null, AiSearchIntent.Force, searchQuery),
+            new AiChatRequest(systemPrompt, messages, null, AiSearchIntent.Force, searchQuery,
+                FormatSearchReply: AiCallScope.Current?.Purpose == "command-search"),
             config, ct));
     }
 
@@ -311,9 +312,20 @@ public class AiChatService : IAiChatService
         }
     }
 
-    private Task<AiChatResponse> SendSingleAsync(
-        AiChatRequest request, AiConfig config, AiSearchStrategy strategy, CancellationToken ct) =>
-        _executor.ExecuteAsync(request, config, strategy, ct);
+    private async Task<AiChatResponse> SendSingleAsync(
+        AiChatRequest request, AiConfig config, AiSearchStrategy strategy, CancellationToken ct)
+    {
+        var response = await _executor.ExecuteAsync(request, config, strategy, ct);
+        if (request.IsGroupMention)
+        {
+            // 在生成 Markdown、卡片标题和纯文字回退之前统一处理，历史与实际投递保持一致。
+            response.Content = GroupReplyContext.StripSelfLabel(response.Content);
+            if (response.RawContent is { } raw) response.RawContent = GroupReplyContext.StripSelfLabel(raw);
+            if (string.IsNullOrWhiteSpace(response.Content))
+                throw new InvalidOperationException("群聊回复缺少正文");
+        }
+        return response;
+    }
 
     private async Task<AiChatResponse> SendWithBuiltinSearchAsync(
         AiChatRequest request, AiConfig config, AiSearchStrategy strategy, CancellationToken ct)
@@ -422,7 +434,7 @@ public class AiChatService : IAiChatService
             messages,
             request.ResponseFormat,
             // 资料已经在请求里，模型侧不再需要搜索
-            AiSearchIntent.Off);
+            AiSearchIntent.Off, IsGroupMention: request.IsGroupMention);
 
         _logger.LogInformation(
             "外搜注入完成 hits={Hits} query={Query} cached={Cached}",
@@ -430,9 +442,12 @@ public class AiChatService : IAiChatService
 
         try
         {
+            // 来源链接与图片需要完整答案才能排版。不要同时发送不带出处的流式草稿。
+            if (request.FormatSearchReply && AiCallScope.Current is { } current) current.OnPartialAnswer = null;
             var response = await SendSingleAsync(injectedRequest, config, AiSearchStrategy.CompatNoSearch, ct);
+            response.GroundedUrls = outcome.Hits.Select(hit => hit.Url).Distinct(StringComparer.Ordinal).ToArray();
             if (request.FormatSearchReply
-                && SearchReplyMarkdown.Create(response, outcome.Hits.Select(hit => hit.Url), image) is { } formatted)
+                && SearchReplyMarkdown.Create(response, response.GroundedUrls, image) is { } formatted)
             {
                 response.Content = formatted.PlainText;
                 response.SearchMarkdown = formatted;
@@ -552,7 +567,7 @@ public class AiChatService : IAiChatService
             messages,
             request.ResponseFormat,
             AiSearchIntent.Force,
-            FormatSearchReply: request.FormatSearchReply);
+            FormatSearchReply: request.FormatSearchReply, IsGroupMention: request.IsGroupMention);
 
         try
         {
