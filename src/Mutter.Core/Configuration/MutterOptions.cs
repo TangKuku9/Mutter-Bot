@@ -103,6 +103,10 @@ public enum GameKeyboardMode
 /// </summary>
 public class RichUiOptions
 {
+    public bool PrivateStreaming { get; set; } = true;
+    public bool PrivateTyping { get; set; } = true;
+    public bool SearchCards { get; set; } = true;
+
     /// <summary>富交互总开关。关闭时所有面板回落到既有纯文本渲染（零行为变化）。</summary>
     public bool Enabled { get; set; } = false;
 
@@ -126,8 +130,8 @@ public class RichUiOptions
     /// <summary>使用 &lt;qqbot-at-user&gt; 真实 @ 玩家（关闭则退回文本道号）。</summary>
     public bool AtUserTags { get; set; } = true;
 
-    /// <summary>被动回复带 message_reference 引用原消息（默认关，观察兼容性后再开）。</summary>
-    public bool MessageReference { get; set; } = false;
+    /// <summary>群内被 @ 时引用本条提问。独立于 Markdown，择机发言不引用。</summary>
+    public bool MessageReference { get; set; } = true;
 
     /// <summary>订阅 INTERACTION_CREATE (1&lt;&lt;26) intent。⚠ 须先获平台授权，误配会导致网关断连。</summary>
     public bool InteractionIntent { get; set; } = false;

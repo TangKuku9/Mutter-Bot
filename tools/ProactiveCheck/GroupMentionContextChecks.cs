@@ -45,7 +45,9 @@ internal static partial class RuntimeChecks
         Require(queue.Snapshot().Coalesced == 0, "identical text aimed at different references must get distinct work");
         await DrainMentionQueueAsync(queue);
 
-        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 3, "stable event identity deduplicates delivery; identical replies to distinct @ messages are sent");
+        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 1 && env.Api.PassiveRichCalls == 2
+            && env.Api.RichMessages.Select(m => m.RefMessageId).SequenceEqual(["REFIDX_delivery_blue", "REFIDX_delivery_red"]),
+            "reply once per current @, never quote the nested message on behalf of the bot");
         var first = ReadMentionRequest(env.Http.Requests[0]);
         var second = ReadMentionRequest(env.Http.Requests[1]);
         var third = ReadMentionRequest(env.Http.Requests[2]);
@@ -113,7 +115,9 @@ internal static partial class RuntimeChecks
             reference: "TMP_full", elements: [new() { Content = "随后收到的引用内容" }]));
         await DrainMentionQueueAsync(env.Services.GetRequiredService<ConversationWorkQueue>());
 
-        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 5, "missing or foreign quotes clarify locally, with a separate reply for every @");
+        Require(env.Http.Requests.Count == 3 && env.Api.PassiveCalls == 4 && env.Api.PassiveRichCalls == 1
+            && env.Api.RichMessages.Single().RefMessageId == "REFIDX_full_alias",
+            "missing or foreign quotes clarify locally, promoted mention keeps the current reference index");
         var referenced = ReadMentionRequest(env.Http.Requests[0]);
         var bot = ReadMentionRequest(env.Http.Requests[1]);
         var promoted = ReadMentionRequest(env.Http.Requests[2]);

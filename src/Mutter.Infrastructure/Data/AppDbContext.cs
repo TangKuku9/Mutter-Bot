@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Mutter.Core.Models;
+using Mutter.Core.Models.QQOfficial;
 using Mutter.Infrastructure.Entities;
 
 namespace Mutter.Infrastructure.Data;
@@ -13,6 +14,9 @@ public class AppDbContext : DbContext
     {
         _logger = logger;
     }
+    public DbSet<QqGroupState> QqGroups => Set<QqGroupState>();
+    public DbSet<QqFeedback> QqFeedbacks => Set<QqFeedback>();
+    public DbSet<QqProfile> QqProfiles => Set<QqProfile>();
     public DbSet<OutgoingReply> OutgoingReplies => Set<OutgoingReply>();
     public DbSet<AiCallRecord> AiCallRecords => Set<AiCallRecord>();
     public DbSet<AiUsageArchiveEntity> AiUsageArchives => Set<AiUsageArchiveEntity>();
@@ -27,6 +31,7 @@ public class AppDbContext : DbContext
     public DbSet<AiConfigEntity> AiConfigs => Set<AiConfigEntity>();
     public DbSet<AiProviderConnectionEntity> AiProviderConnections => Set<AiProviderConnectionEntity>();
     public DbSet<PrivateChatConfigEntity> PrivateChatConfigs => Set<PrivateChatConfigEntity>();
+    public DbSet<PrivateConversationBoundary> PrivateConversationBoundaries => Set<PrivateConversationBoundary>();
     public DbSet<KnownGroupEntity> KnownGroups => Set<KnownGroupEntity>();
     public DbSet<KnownUserEntity> KnownUsers => Set<KnownUserEntity>();
     public DbSet<ActiveMessageQuotaEntity> ActiveMessageQuotas => Set<ActiveMessageQuotaEntity>();
@@ -94,6 +99,7 @@ public class AppDbContext : DbContext
         {
             e.HasKey(x => x.Id);
             e.HasIndex(x => new { x.ChatType, x.GroupId, x.CreatedAt });
+            e.Property(x => x.IsCommand).HasDefaultValue(false);
             e.HasIndex(x => new { x.ChatType, x.UserId, x.CreatedAt });
             e.HasIndex(x => x.MessageId).IsUnique().HasFilter("\"MessageId\" <> ''");
             e.HasIndex(x => new { x.GroupId, x.QqMessageIndex }).HasFilter("\"QqMessageIndex\" IS NOT NULL");
@@ -154,6 +160,7 @@ public class AppDbContext : DbContext
         {
             e.HasKey(x => x.UserId);
         });
+        modelBuilder.Entity<PrivateConversationBoundary>().HasKey(x => x.UserId);
 
         modelBuilder.Entity<KnownGroupEntity>(e =>
         {
@@ -716,7 +723,7 @@ public class AppDbContext : DbContext
         {
         }
 
-        // 机器人群内 @ 识别码：全量模式下这是判断"有没有人 @ 我"的唯一依据，没有就永远不回话
+        // 机器人群内 @ 识别码：缺少结构化提及时的兼容选项
         try
         {
             await Database.ExecuteSqlRawAsync(
@@ -924,12 +931,32 @@ public class AppDbContext : DbContext
                 ON "ActiveMessageAttempts" ("Scope", "Key", "AttemptedAt");
             CREATE INDEX IF NOT EXISTS "IX_ActiveMessageAttempts_Time"
                 ON "ActiveMessageAttempts" ("AttemptedAt");
+            CREATE TABLE IF NOT EXISTS "QqGroups" (
+                "Id" TEXT NOT NULL PRIMARY KEY, "Name" TEXT, "MemberCount" INTEGER,
+                "Scope" TEXT, "Proactive" INTEGER, "Role" TEXT, "AtAll" INTEGER,
+                "Recall" INTEGER, "Remove" INTEGER, "ScopeAt" INTEGER NOT NULL,
+                "ProactiveAt" INTEGER NOT NULL, "RoleAt" INTEGER NOT NULL, "PermissionsAt" INTEGER NOT NULL,
+                "Source" TEXT, "UseNotices" INTEGER NOT NULL, "ManualNotice" TEXT, "PanelId" TEXT
+            );
+            CREATE TABLE IF NOT EXISTS "QqFeedbacks" (
+                "Id" TEXT NOT NULL PRIMARY KEY, "MessageId" TEXT NOT NULL,
+                "GroupId" TEXT, "Vote" TEXT, "At" TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS "QqProfiles" (
+                "Id" TEXT NOT NULL PRIMARY KEY, "Avatar" TEXT, "Nickname" TEXT
+            );
+            CREATE TABLE IF NOT EXISTS "PrivateConversationBoundaries" (
+                "UserId" TEXT NOT NULL PRIMARY KEY,
+                "InputThroughRowId" INTEGER NOT NULL,
+                "ReplyThroughRowId" INTEGER NOT NULL
+            );
             """, ct);
         foreach (var sql in new[]
         {
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"AiOperationId\" TEXT",
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"QqMessageIndex\" TEXT",
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"QuotedContextJson\" TEXT",
+            "ALTER TABLE \"ChatMessages\" ADD COLUMN \"IsCommand\" INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"GroupMemoryInjectionEnabled\" INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE \"OutgoingReplies\" ADD COLUMN \"AiOperationId\" TEXT",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"ContextWindowTokens\" INTEGER NOT NULL DEFAULT 32768",

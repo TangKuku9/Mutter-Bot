@@ -22,8 +22,7 @@ public class GroupConfig
     public ProactiveOverrides? ProactiveOverrides { get; set; }
 
     /// <summary>
-    /// 机器人在本群的 @ 识别码（QQ 下发的 member openid）。全量模式下平台不再单独下发
-    /// @ 事件，只能靠 content 里的 &lt;@识别码&gt; 判断有没有人 @ 机器人；留空则完全不判。
+    /// 兼容旧事件的群成员 OpenID。仅在 QQ 没有提供结构化 @ 标识时用于正文匹配。
     /// </summary>
     public string? BotMentionOpenId { get; set; }
 

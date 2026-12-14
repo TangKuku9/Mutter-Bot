@@ -4,6 +4,9 @@ namespace Mutter.Core.Models.QQOfficial;
 
 public class QqApiResult
 {
+    [JsonPropertyName("code")]
+    public int? Code { get; set; }
+
     [JsonPropertyName("err_code")]
     public int? ErrCode { get; set; }
 
@@ -17,7 +20,7 @@ public class QqApiResult
     public string? Id { get; set; }
 
     [JsonPropertyName("timestamp")]
-    public string? Timestamp { get; set; }
+    public System.Text.Json.JsonElement? Timestamp { get; set; }
 
-    public bool IsSuccess => ErrCode == null || ErrCode == 0;
+    public bool IsSuccess => (ErrCode ?? 0) == 0 && (Code ?? 0) == 0;
 }

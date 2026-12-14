@@ -9,6 +9,7 @@ public interface IConfigRepository
     Task<GroupConfig?> GetGroupConfigAsync(string groupId, CancellationToken ct = default);
     Task SaveAiConfigAsync(AiConfig config, CancellationToken ct = default);
     Task SaveGroupConfigAsync(GroupConfig config, CancellationToken ct = default);
+    Task<GroupConfig> UpdateGroupConfigAsync(string groupId, Action<GroupConfig> update, CancellationToken ct = default);
     Task<List<GroupConfig>> GetAllGroupConfigsAsync(CancellationToken ct = default);
 
     /// <summary>择机发言全局配置。无记录时返回带默认值的实例（Enabled=false），调用方不必判空。</summary>

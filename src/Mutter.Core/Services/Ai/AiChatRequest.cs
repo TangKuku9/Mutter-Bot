@@ -38,7 +38,8 @@ public sealed record AiChatRequest(
     AiSearchIntent Search = AiSearchIntent.Inherit,
     string? SearchQuery = null,
     bool FormatSearchReply = false,
-    string? SearchInput = null)
+    string? SearchInput = null,
+    bool IsGroupMention = false)
 {
     public bool HasImages => Messages.Any(m => m.Images.Count > 0);
 

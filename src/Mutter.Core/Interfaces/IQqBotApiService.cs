@@ -24,6 +24,12 @@ public interface IQqBotApiService
         string groupOpenId, OutboundMessage msg, CancellationToken ct = default) =>
         new(await SendGroupRichAsync(groupOpenId, msg, ct));
 
+    async Task<QqMessageReceipt> SendPrivateWithReceiptAsync(
+        string peer, OutboundMessage message, CancellationToken ct = default) =>
+        new(message.UseMarkdown || message.Card != null || message.EventId != null
+            ? await SendPrivateRichAsync(peer, message, ct)
+            : await SendPrivateMessageAsync(peer, message.PlainText ?? "", message.MsgId, message.MsgSeq, ct));
+
     /// <summary>发送单聊富消息。返回平台分配的消息 id（用于撤回）。</summary>
     Task<string?> SendPrivateRichAsync(string userOpenId, OutboundMessage msg, CancellationToken ct = default);
 

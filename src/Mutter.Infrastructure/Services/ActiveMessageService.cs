@@ -106,7 +106,7 @@ public class ActiveMessageService : IActiveMessageService
         var entity = await db.ActiveMessageQuotas
             .FirstOrDefaultAsync(q => q.Key == key && q.Scope == scope && q.Month == month, ct);
 
-        if (entity?.Rejected == true)
+        if (entity?.Rejected == true || scope == ScopeGroup && await db.QqGroups.AnyAsync(g => g.Id == key && g.Proactive == false, ct))
         {
             _logger.LogWarning("主动消息已被接收方关闭，跳过发送 subject={Scope} key={Key}", scope, key);
             return new ActiveMessageSendResult { Success = false, Reason = "rejected" };
@@ -227,7 +227,7 @@ public class ActiveMessageService : IActiveMessageService
             UsedToday = usedToday,
             SentLastMinute = sentLastMinute,
             MinuteQuota = limits.PerMinute,
-            Rejected = entity?.Rejected ?? false,
+            Rejected = entity?.Rejected == true || scope == ScopeGroup && await db.QqGroups.AnyAsync(g => g.Id == key && g.Proactive == false, ct),
             LastSentAt = entity?.LastSentAt
         };
     }

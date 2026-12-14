@@ -19,7 +19,7 @@ public sealed class AutomaticMemoryController(AppDbContext db, AutomaticMemoryRe
         var config = AutomaticMemoryConfig.Decode(state?.ConfigJson);
         var group = await db.GroupConfigs.AsNoTracking().SingleOrDefaultAsync(g => g.GroupId == groupId, ct);
         var pending = state is null ? 0 : await db.ChatMessages.AsNoTracking().Where(m => m.ChatType == 0
-                && m.GroupId == groupId && !m.IsBotMessage && m.Id > state.LastProcessedRowId
+                && m.GroupId == groupId && !m.IsBotMessage && !m.IsCommand && m.Id > state.LastProcessedRowId
                 && (group != null && group.TriggerMode == 2 || m.HasAtBot))
             .Take(1000).CountAsync(ct);
         return Ok(new

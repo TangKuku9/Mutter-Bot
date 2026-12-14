@@ -131,8 +131,9 @@ public sealed class RichUiCapability
     /// <summary>是否使用 &lt;qqbot-at-user&gt; 真实 @ 标签（文本与 markdown 消息均支持，不依赖 markdown）。</summary>
     public bool UseAtTags(string? groupId) => RichEnabled(groupId) && _opt.AtUserTags;
 
-    /// <summary>是否在被动回复上附 message_reference 引用。</summary>
-    public bool UseMessageReference(string? groupId) => RichEnabled(groupId) && _opt.MessageReference;
+    /// <summary>普通文本也可引用，单独受引用开关和群名单控制。</summary>
+    public bool UseMessageReference(string? groupId) => groupId is not null && _opt.MessageReference
+        && (_opt.GroupAllowList.Count == 0 || _opt.GroupAllowList.Contains(groupId));
 
     /// <summary>键盘被拒后是否仍应尝试挂按钮。</summary>
     public bool KeyboardCapabilityIntact(string? groupId) =>

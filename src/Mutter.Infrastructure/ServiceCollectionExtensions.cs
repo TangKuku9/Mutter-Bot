@@ -18,6 +18,8 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddInfrastructureServices(this IServiceCollection services)
     {
         services.AddDbContext<AppDbContext>();
+        services.AddScoped<QqCommunity>();
+        services.AddScoped<Mutter.Core.Models.QQOfficial.IQqCommunity>(sp => sp.GetRequiredService<QqCommunity>());
         services.AddSingleton<GroupMarkdownSettingsStore>();
         services.AddHostedService(sp => sp.GetRequiredService<GroupMarkdownSettingsStore>());
         services.AddScoped<IMessageRepository, MessageRepository>();

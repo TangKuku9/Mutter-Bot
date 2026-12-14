@@ -47,7 +47,21 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
         HttpResponseMessage response;
         try
         {
+            var stream = transport == "openai" && searchShape is null && imageCount == 0
+                && !requestBody.ContainsKey("response_format") && AiCallScope.Current?.OnPartialAnswer != null;
+            if (stream)
+            {
+                requestBody["stream"] = true;
+                requestBody["stream_options"] = new { include_usage = true };
+            }
             response = await SendModelAsync(url, requestBody, config, transport, searchShape is not null, ct);
+            if (stream && (int)response.StatusCode is 400 or 422 && AiCallScope.Current!.HasAttemptsRemaining)
+            {
+                response.Dispose();
+                requestBody.Remove("stream");
+                requestBody.Remove("stream_options");
+                response = await SendModelAsync(url, requestBody, config, transport, false, ct);
+            }
         }
         catch (HttpRequestException ex)
         {
@@ -233,10 +247,14 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
                 if (transport != "gemini" || !config.ApiKey.StartsWith("AIza", StringComparison.Ordinal))
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config.ApiKey);
             }
+            if (body is Dictionary<string, object> fields && fields.GetValueOrDefault("stream") is true)
+                request.Options.Set(Streaming, true);
             scope?.BeginAttempt();
             return await SendWithBudgetAsync(request, config, transport, search, ct);
         }
     }
+
+    private static readonly HttpRequestOptionsKey<bool> Streaming = new("Mutter.PrivateStreaming");
 
     private TimeSpan? ReadRetryAfter(HttpResponseMessage response)
     {
@@ -272,7 +290,8 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
         try
         {
             var response = await AiHttpAudit.SendAsync(_httpClient, request, config.ModelName, transport,
-                attempt.Token, callStore, logger, clock, stage: search ? "search" : null);
+                attempt.Token, callStore, logger, clock, stage: search ? "search" : null,
+                onText: request.Options.TryGetValue(Streaming, out var stream) && stream ? scope?.OnPartialAnswer : null);
             if (response.IsSuccessStatusCode)
                 health?.Record(true, ElapsedMs());
             else if (response.StatusCode == HttpStatusCode.RequestTimeout

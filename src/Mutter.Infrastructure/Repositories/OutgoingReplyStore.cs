@@ -84,6 +84,10 @@ public sealed class OutgoingReplyStore(IServiceScopeFactory scopes, TimeProvider
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var entity = await db.OutgoingReplies.SingleAsync(r => r.Id == reply.Id, ct);
             if (entity.State == DeliveryStates.Sent) return;
+            entity.Content = reply.Content;
+            entity.Model = reply.Model;
+            entity.PromptTokens = reply.PromptTokens;
+            entity.CompletionTokens = reply.CompletionTokens;
             entity.State = result.State;
             entity.PlatformMessageId = result.MessageId;
             entity.Channel = result.Channel;
@@ -96,7 +100,7 @@ public sealed class OutgoingReplyStore(IServiceScopeFactory scopes, TimeProvider
                     MessageId = reply.Id, QqMessageIndex = result.ReferenceIndex, ChatType = reply.GroupId is null ? 1 : 0,
                     GroupId = reply.GroupId, PeerUserId = reply.PeerUserId,
                     UserId = reply.BotId, UserName = "Bot", PlainText = reply.Content, HasImage = result.HasImage,
-                    IsBotMessage = true, IsProactive = reply.IsProactive, AiModelUsed = reply.Model,
+                    IsBotMessage = true, IsCommand = reply.IsCommand, IsProactive = reply.IsProactive, AiModelUsed = reply.Model,
                     AiOperationId = reply.AiOperationId,
                     PromptTokens = reply.Model is null ? null : reply.PromptTokens,
                     CompletionTokens = reply.Model is null ? null : reply.CompletionTokens,
