@@ -15,7 +15,7 @@
 | 中：认证资源耗尽 | 仅按 IP 记录失败次数，来源表没有容量上限；分布式请求可并发执行昂贵密码哈希 | 全局每分钟最多 20 次认证尝试、同时最多 1 个哈希、同源 5 次失败锁定 15 分钟、来源表上限 4096 并回收过期项；拒绝时返回 429 与 Retry-After |
 | 中：凭据及会话配置过弱 | 旧 Bearer 可为短字符串，会话可持续滑动续期，数量不受限 | Bearer 至少 32 字符，仅允许 API，不能打开网页/Hub；公网口令至少 15 位、新密码最多 128 位；会话最多 32 个、绝对有效期最多 12 小时，令牌使用 256 位密码学随机数 |
 | 加固：浏览器与文件权限 | 无统一 CSP/防嵌套策略，登录返回地址未排除反斜杠；部署文件权限受调用者 umask 影响 | 外置登录脚本，启用 CSP、禁止 iframe、nosniff、no-referrer、敏感响应 no-store；HTTPS 使用 `__Host-`、Secure、HttpOnly、SameSite Strict Cookie；修正返回地址；配置/数据库/备份权限 600，服务 umask 0077 |
-| 阻塞项：运行时停止支持 | .NET 9 已于 2026-11-10 结束支持 | 升级 .NET/ASP.NET Core/EF Core 10 LTS；SDK 10.0.404，最低运行时 10.0.15，允许后续同版本补丁升级 |
+| 阻塞项：运行时停止支持 | .NET 9 已于 2026-11-10 结束支持 | 升级 .NET/ASP.NET Core/EF Core 10 LTS；SDK 10.0.405，最低运行时 10.0.16，允许后续同版本补丁升级 |
 
 登录、Cookie、Bearer、来源校验、异常处理、静态资源和 SignalR 由三个宿主入口共用同一套管道，业务端点另有标准授权要求。全局请求体上限 1 MiB，认证接口上限 16 KiB。表情上传接口单独允许 17 MiB 请求体，其中图片文件最多 16 MiB。请求头上限 16 KiB，HTTP 连接 256、升级连接 64、HTTP/2 单连接并发流 16，SignalR 单条消息 16 KiB。限额用于约束单进程资源，不代表能够抵挡无限规模流量。
 
@@ -32,7 +32,7 @@
 5. 同机 Nginx 默认使用 `PanelSecurity:TrustedProxies` 的 `127.0.0.1`/`::1`。若代理在另一台机器，只添加它的精确地址，并让后端端口仅接受代理流量。不得设为信任全部地址；不要使用 `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` 取消可信代理限制。代理必须覆盖 X-Forwarded-For/Proto，不能照抄客户端自报值。
 6. 将 `AllowedHosts` 设置为实际服务域名/服务 IP；如前置 CDN，只有明确可信的 CDN 出口才能提供真实客户端地址。默认保持 `ApiAuth:Token` 为空。确需自动化时，生成至少 32 字符的随机令牌并视为管理员凭据保管，仅经 HTTPS 的 Authorization 头发送；令牌变更独立于管理员改密。
 
-Windows 或其他托管方式可用 `ASPNETCORE_URLS` 绑定回环，或配置 Kestrel 的有效 HTTPS 端点；使用低权限服务账户和仅该账户可读的配置/数据库 ACL。框架依赖包必须安装 **ASP.NET Core Runtime 10.0.15 或更新的 10.0 补丁**；从旧 .NET 9 自包含包升级需使用完整包，不能只复制新 DLL。
+Windows 或其他托管方式可用 `ASPNETCORE_URLS` 绑定回环，或配置 Kestrel 的有效 HTTPS 端点；使用低权限服务账户和仅该账户可读的配置/数据库 ACL。框架依赖包必须安装 **ASP.NET Core Runtime 10.0.16 或更新的 10.0 补丁**；从旧 .NET 9 自包含包升级需使用完整包，不能只复制新 DLL。
 
 配置里保留的 `PanelAuth:RequireSecureCookie` 不会关闭 HTTPS Cookie 的 Secure 属性。浏览器在 HTTPS 上使用带 `__Host-` 前缀的新 Cookie，旧 Cookie 不作为 HTTPS 会话使用，升级后需要重新登录。命令行使用 Cookie 调用写 API 时也要提供 `X-Mutter-Request: 1`；有效 Bearer 的非浏览器 API 调用不要求此头，但仍受 HTTPS 和 Origin 策略限制。
 
