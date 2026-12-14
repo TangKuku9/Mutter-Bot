@@ -42,7 +42,7 @@ public sealed class RichUiCapability
     public const string CapKeyboard = "keyboard";
     public const string CapInteraction = "interaction";
 
-    private readonly RichUiOptions _opt;
+    private volatile RichUiOptions _opt;
     private GroupMarkdownPolicy _groupMarkdown = GroupMarkdownPolicy.Inherited;
     private readonly ConcurrentDictionary<string, CapState> _states = new()
     {
@@ -63,8 +63,20 @@ public sealed class RichUiCapability
         _opt = options.Value.RichUi;
     }
 
-    /// <summary>原始配置（键盘行列上限、label 上限等约束由调用方读取）。</summary>
+    /// <summary>当前生效的配置（键盘行列上限、label 上限等约束由调用方读取）。</summary>
     public RichUiOptions Options => _opt;
+
+    public void SetReplySettings(QqReplySettings settings) => _opt = _opt with
+    {
+        MessageReference = settings.MessageReference,
+        PrivateTyping = settings.PrivateTyping,
+        PrivateStreaming = settings.PrivateStreaming,
+        SearchCards = settings.SearchCards,
+        Enabled = settings.Enabled,
+        Markdown = settings.Markdown,
+        KeyboardMode = settings.KeyboardMode,
+        InteractionIntent = settings.InteractionIntent
+    };
 
     public GroupMarkdownPolicy GroupMarkdown => Volatile.Read(ref _groupMarkdown);
 

@@ -5,6 +5,7 @@
         <div class="card-head">
           <b>群列表与配置</b>
           <div class="group-actions">
+            <QqReplySettings />
             <el-button size="small" @click="markdownDialog = true">QQ Markdown</el-button>
             <el-button size="small" @click="load">刷新</el-button>
           </div>
@@ -170,6 +171,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import QqReplySettings from '../components/QqReplySettings.vue'
 import { useUnsavedChanges } from '../useUnsavedChanges'
 import { useParamHelp } from '../paramHelp'
 import { useMediaQuery } from '../useMediaQuery'
@@ -388,7 +390,7 @@ onMounted(load)
 
 <style scoped>
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.group-actions { display: flex; }
+.group-actions { display: flex; flex-wrap: wrap; row-gap: 8px; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; }
 /* 摘要读取失败与上次更新是当前状态，不是参数说明 */
 .sub-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }

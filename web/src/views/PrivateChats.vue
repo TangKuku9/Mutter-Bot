@@ -3,7 +3,8 @@
     <template #header>
       <div class="card-head">
         <b>私聊白名单</b>
-        <div>
+        <div class="chat-actions">
+          <QqReplySettings />
           <el-popconfirm title="向所有私聊用户的菜单添加新对话、搜索和帮助？现有菜单项会保留。" width="280" @confirm="publishMenu">
             <template #reference><el-button size="small" :loading="publishing">发布 QQ 菜单</el-button></template>
           </el-popconfirm>
@@ -73,6 +74,7 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import QqReplySettings from '../components/QqReplySettings.vue'
 import QqFeedback from '../components/QqFeedback.vue'
 
 const publishing = ref(false)
@@ -146,5 +148,6 @@ onMounted(load)
 </script>
 
 <style scoped>
-.card-head { display: flex; justify-content: space-between; align-items: center; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chat-actions { display: flex; flex-wrap: wrap; row-gap: 8px; }
 </style>

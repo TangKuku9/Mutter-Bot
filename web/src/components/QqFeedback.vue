@@ -1,7 +1,7 @@
 <template>
   <details>
     <summary>回复反馈　{{ feedback.likes ?? '—' }} 赞　{{ feedback.dislikes ?? '—' }} 踩</summary>
-    <small v-if="!feedback.latest?.length">暂无反馈。需要 QQ 开放互动事件并配置 InteractionIntent。</small>
+    <small v-if="!feedback.latest?.length">暂无反馈。获得 QQ 授权后，在「QQ 回复设置」中开启互动事件订阅。</small>
     <el-table v-else :data="feedback.latest" size="small">
       <el-table-column label="最近收到反馈的消息 ID" prop="messageId" show-overflow-tooltip />
       <el-table-column label="赞" prop="likes" width="58" />

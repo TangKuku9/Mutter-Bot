@@ -101,7 +101,7 @@ public enum GameKeyboardMode
 /// 富交互配置。总开关 Enabled 默认关闭，逐群（GroupAllowList）灰度；
 /// 各能力（Markdown / 键盘 / @标签）由 RichUiCapability 按平台实际返回错误码动态降级。
 /// </summary>
-public class RichUiOptions
+public record RichUiOptions
 {
     public bool PrivateStreaming { get; set; } = true;
     public bool PrivateTyping { get; set; } = true;

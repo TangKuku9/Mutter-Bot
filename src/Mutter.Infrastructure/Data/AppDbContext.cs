@@ -827,6 +827,10 @@ public class AppDbContext : DbContext
 
         await EnsureGroupStickerSchemaAsync(ct);
         await Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "QqReplySettings" (
+                "Id" INTEGER NOT NULL PRIMARY KEY,
+                "SettingsJson" TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS "GroupMarkdownSettings" (
                 "Id" INTEGER NOT NULL PRIMARY KEY,
                 "Mode" INTEGER NOT NULL,

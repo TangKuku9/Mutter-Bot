@@ -24,14 +24,18 @@
 
 ## 私聊、图文和按钮
 
-配置键位于 [示例设置](../src/Mutter.Web/appsettings.example.json) 的 `Mutter.RichUi`。修改运行配置后重启。以下默认值也适用于缺少对应键的旧配置。
+在「群管理」或「私聊白名单」顶部打开「QQ 回复设置」。两个入口共用同一套全局设置。保存后，以下八项写入数据库并优先于配置文件。除「订阅互动事件」需要重启 Mutter 外，其余设置对后续回复立即生效。保存不会发布 QQ 菜单或群指令面板。
+
+「恢复配置文件」会清除这八项面板设置，并恢复服务启动时读取的值。配置键见 [示例设置](../src/Mutter.Web/appsettings.example.json) 的 `Mutter.RichUi`。配置文件中的群白名单和其他限制继续生效。「群管理 → QQ Markdown」单独指定的群发送范围优先于此处的默认 Markdown 设置。
 
 | 设置 | 默认值 | 生效范围 |
 | --- | --- | --- |
-| `MessageReference` | `true` | 群内 @ 默认引用提问，独立于 `Enabled` 和 `Markdown`，受 `GroupAllowList` 限制。旧配置显式写了 `false` 时，改成 `true` 后重启生效。 |
+| `MessageReference` | `true` | 群内 @ 默认引用提问，独立于 `Enabled` 和 `Markdown`，受 `GroupAllowList` 限制。旧配置显式写了 `false` 时，可在面板开启「群聊 @ 引用提问」。 |
 | `PrivateTyping` | `true` | 私聊 AI 回答或搜索等待约 1.3 秒后尝试发送输入提示。 |
 | `PrivateStreaming` | `true` | 私聊纯文字问答使用兼容 OpenAI Chat Completions 的流式输出。短回复、图片、Gemini 及内建搜索等场景仍可整条发送。 |
 | `SearchCards` | `true` | 已允许 Markdown 的会话中，搜索结果只有一个 HTTPS 出处、配图来源与其一致、正文不超过 200 字时尝试图文卡片。其他结果保留 Markdown 或文字。 |
+| `Enabled` | `false` | 启用富消息，包括默认 Markdown 和按钮。 |
+| `Markdown` | `true` | 启用富消息后，默认使用 Markdown。 |
 | `InteractionIntent` | `false` | 获得 QQ 互动事件权限后开启，接收按钮、赞踩和清空会话事件。 |
 | `KeyboardMode` | `None` | 开启富消息和 Markdown 后，`Command` 在 `/help` 中显示指令按钮，`Callback` 可使用回调。互动不可用时退回指令按钮。 |
 

@@ -2,12 +2,25 @@ import { test, expect } from '@playwright/test'
 
 async function fixture(page) {
   const writes = []
+  const defaults = {
+    messageReference: true, privateTyping: true, privateStreaming: true, searchCards: true,
+    enabled: false, markdown: true, keyboardMode: 'None', interactionIntent: false
+  }
+  let saved = null
   const state = { scope: 'only_mention', scopeText: '仅 @', proactive: false, role: 'member', manualNotice: '周一例会' }
   await page.route('**/hub/**', route => route.fulfill({ status: 503, body: '' }))
   await page.route('**/api/**', route => {
     const req = route.request()
     const path = new URL(req.url()).pathname
     if (req.method() !== 'GET') writes.push(path)
+    if (path === '/api/qq/reply-settings') {
+      if (req.method() === 'PUT') saved = req.postDataJSON()
+      if (req.method() === 'DELETE') saved = null
+      return route.fulfill({ json: {
+        settings: saved || defaults, hasOverride: !!saved, restartRequired: !!saved?.interactionIntent,
+        allowListGroupCount: 0, interactionEventsReady: false
+      } })
+    }
     const mock = {
       '/api/status': { isConnected: true },
       '/api/groups': [{ groupOpenId: 'G1', name: '合成群', config: { isEnabled: true } }],
@@ -45,4 +58,62 @@ test('私聊资料同步不触发全局菜单更新', async ({ page }) => {
   await page.getByText('发布 QQ 菜单').click()
   await expect(page.getByText('向所有私聊用户的菜单添加', { exact: false })).toBeVisible()
   expect(writes).toHaveLength(1)
+})
+
+test('群聊与私聊共享回复设置，恢复配置不发布菜单', async ({ page }) => {
+  const writes = await fixture(page)
+  await page.goto('/#/groups')
+  const open = () => page.getByRole('button', { name: 'QQ 回复设置' }).click()
+  const dialog = page.getByRole('dialog', { name: 'QQ 回复设置' })
+  const toggle = name => dialog.getByRole('switch', { name, exact: true })
+  await open()
+  for (const label of ['群聊 @ 引用提问', '私聊输入提示', '私聊流式回复', '搜索图文卡片', '启用富消息', '订阅互动事件']) {
+    await toggle(label).locator('..').click()
+  }
+  await dialog.locator('.el-select').filter({ has: page.getByRole('combobox', { name: '帮助菜单按钮' }) }).click()
+  await page.getByRole('option', { name: '回调按钮' }).click()
+  const put = page.waitForRequest(r => r.method() === 'PUT' && r.url().endsWith('/qq/reply-settings'))
+  await dialog.getByRole('button', { name: '保存设置' }).click()
+  expect((await put).postDataJSON()).toEqual({
+    messageReference: false, privateTyping: false, privateStreaming: false, searchCards: false,
+    enabled: true, markdown: true, keyboardMode: 'Callback', interactionIntent: true
+  })
+  await expect(dialog).toBeHidden()
+  await page.goto('/#/private-chats')
+  await page.setViewportSize({ width: 390, height: 780 })
+  await open()
+  await expect(dialog.getByText(/重启 Mutter 后生效/)).toBeVisible()
+  await expect(toggle('群聊 @ 引用提问')).not.toBeChecked()
+  await expect(toggle('订阅互动事件')).toBeChecked()
+  await expect(dialog.getByText('回调按钮', { exact: true })).toBeVisible()
+  await dialog.getByText('恢复配置文件').click()
+  await page.getByRole('button', { name: '确认恢复' }).click()
+  await expect(dialog).toBeHidden()
+  await open()
+  await expect(toggle('群聊 @ 引用提问')).toBeChecked()
+  await expect(toggle('订阅互动事件')).not.toBeChecked()
+  await expect(dialog.getByText('恢复配置文件')).toHaveCount(0)
+  await dialog.getByText('取消').click()
+  expect(writes).toEqual(['/api/qq/reply-settings', '/api/qq/reply-settings'])
+})
+
+test('回复设置保存失败后保留编辑，取消后重新读取', async ({ page }) => {
+  const writes = await fixture(page)
+  await page.route('**/api/qq/reply-settings', route => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 503, json: { error: '暂时无法保存设置' } })
+    : route.fallback())
+  await page.goto('/#/groups')
+  const open = () => page.getByRole('button', { name: 'QQ 回复设置' }).click()
+  const dialog = page.getByRole('dialog', { name: 'QQ 回复设置' })
+  const streaming = dialog.getByRole('switch', { name: '私聊流式回复' })
+  await open()
+  await streaming.locator('..').click()
+  await dialog.getByText('保存设置').click()
+  await expect(page.getByText('暂时无法保存设置')).toBeVisible()
+  await expect(streaming).not.toBeChecked()
+  await dialog.getByText('取消').click()
+  await expect(dialog).toBeHidden()
+  await open()
+  await expect(streaming).toBeChecked()
+  expect(writes).toHaveLength(0)
 })

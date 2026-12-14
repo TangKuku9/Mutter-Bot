@@ -87,6 +87,7 @@ internal static partial class RuntimeChecks
             ("排队消息历史边界与上一轮回复", TurnHistoryAsync),
             ("完整消息管线串行回复与持久化", MessagePipelineAsync),
             ("QQ 新事件、权限与公告隔离", QqCommunityChecksAsync),
+            ("QQ 回复设置即时生效、重启订阅与恢复默认值", QqReplySettingsAsync),
             ("QQ 单聊流式投递、失败与回执", QqStreamChecksAsync),
             ("QQ 菜单、图文和身份信息", QqPublishingChecksAsync),
             ("聊天指令权限、群设置与 QQ Markdown 降级", BotCommandRoutingAsync),
@@ -669,6 +670,47 @@ internal static partial class RuntimeChecks
             "an uncertain Markdown receipt must never be replayed");
     }
 
+    private static async Task QqReplySettingsAsync()
+    {
+        await using var env = await TestEnvironment.CreateAsync(legacy: true);
+        var rich = env.Services.GetRequiredService<RichUiCapability>();
+        var store = env.Services.GetRequiredService<QqReplySettingsStore>();
+        var controller = new QqReplySettingsController(store, rich);
+        await store.StartAsync(default);
+        var defaults = store.Current;
+        Require(!store.HasOverride && rich.UseMessageReference("GROUP") && !rich.UseMessageReference("OTHER"),
+            "初始引用沿用配置文件及白名单");
+        Require(await controller.Save(defaults with { KeyboardMode = "invalid" }, default) is BadRequestObjectResult
+            && !store.HasOverride, "拒绝无效模式，不修改设置");
+        var saved = defaults with
+        {
+            MessageReference = false, PrivateTyping = false, PrivateStreaming = false, SearchCards = false,
+            InteractionIntent = true, KeyboardMode = "Callback", Enabled = false, Markdown = false
+        };
+        await controller.Save(saved, default);
+        Require(store.HasOverride && store.RestartRequired && !rich.UseMessageReference("GROUP")
+            && !rich.Options.PrivateTyping && !rich.Options.PrivateStreaming && !rich.Options.SearchCards
+            && !rich.Options.Enabled && !rich.Options.Markdown && !rich.InteractionEventsReady, "仅订阅等待重启");
+        saved = saved with { Enabled = true, Markdown = true };
+        await controller.Save(saved, default);
+        Require(rich.EffectiveKeyboardMode("GROUP") == GameKeyboardMode.Command, "尚未订阅时回退到指令按钮");
+
+        var options = env.Services.GetRequiredService<IOptions<MutterOptions>>();
+        var scopes = env.Services.GetRequiredService<IServiceScopeFactory>();
+        var restarted = new RichUiCapability(options);
+        using var restored = new QqReplySettingsStore(scopes, restarted);
+        await restored.StartAsync(default);
+        Require(restored.Current == saved && !restored.RestartRequired
+            && restarted.EffectiveKeyboardMode("GROUP") == GameKeyboardMode.Callback
+            && !restarted.RichEnabled("OTHER"), "启动时加载覆盖值并保留白名单");
+        await new QqReplySettingsController(restored, restarted).Reset(default);
+        Require(restored.Current == defaults && !restored.HasOverride && restored.RestartRequired
+            && restarted.UseMessageReference("GROUP") && restarted.InteractionEventsReady, "恢复启动配置，订阅延迟切换");
+        using var reset = new QqReplySettingsStore(scopes, new RichUiCapability(options));
+        await reset.StartAsync(default);
+        Require(!reset.HasOverride && !reset.RestartRequired && reset.Current == defaults, "重启确认已删除覆盖值");
+    }
+
     private static async Task GroupMarkdownSettingsAsync()
     {
         await using var env = await TestEnvironment.CreateAsync(legacy: true);
@@ -1129,7 +1171,7 @@ internal static partial class RuntimeChecks
                 {
                     var script = db.Database.GenerateCreateScript();
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "CREATE TABLE \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|AiUsageArchives|GroupMemoryItems|GroupMemoryLearningStates|GroupMarkdownSettings|QqGroups|QqFeedbacks|QqProfiles|PrivateConversationBoundaries)\" \\([\\s\\S]*?\\);", "");
+                        "CREATE TABLE \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|AiUsageArchives|GroupMemoryItems|GroupMemoryLearningStates|GroupMarkdownSettings|QqReplySettings|QqGroups|QqFeedbacks|QqProfiles|PrivateConversationBoundaries)\" \\([\\s\\S]*?\\);", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
                         "CREATE INDEX [^;]*ON \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|GroupMemoryItems|GroupMemoryLearningStates)\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
