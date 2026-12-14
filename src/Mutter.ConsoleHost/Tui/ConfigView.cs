@@ -68,7 +68,7 @@ public sealed class ConfigView : View
             Height = 8
         };
         svcFrame.Add(
-            new Label($"  Web 面板端口:  5188 (http://0.0.0.0:5188)") { X = 0, Y = 0, Width = Dim.Fill() },
+            new Label($"  Web 面板地址:  {serviceManager.WebPanelAddresses}") { X = 0, Y = 0, Width = Dim.Fill() },
             new Label($"  数据库路径:    {Path.Combine(AppContext.BaseDirectory, "mutter-bot.db")}") { X = 0, Y = 1, Width = Dim.Fill() },
             new Label($"  日志文件:      {Path.Combine(AppContext.BaseDirectory, "logs", "bot.log")}") { X = 0, Y = 2, Width = Dim.Fill() },
             new Label($"  SignalR Hub:   /hub/botstatus") { X = 0, Y = 3, Width = Dim.Fill() }

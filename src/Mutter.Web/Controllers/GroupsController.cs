@@ -29,6 +29,7 @@ public class GroupsController : ControllerBase
         var groups = await _db.KnownGroups.AsNoTracking().ToListAsync(ct);
         var configs = await _db.GroupConfigs.AsNoTracking().ToDictionaryAsync(c => c.GroupId, ct);
 
+        var states = await _db.QqGroups.AsNoTracking().ToDictionaryAsync(g => g.Id, ct);
         var result = groups.Select(g =>
         {
             configs.TryGetValue(g.GroupOpenId, out var cfg);
@@ -36,6 +37,9 @@ public class GroupsController : ControllerBase
             {
                 g.GroupOpenId,
                 g.Name,
+                QqName = states.GetValueOrDefault(g.GroupOpenId)?.Name,
+                QqScope = states.GetValueOrDefault(g.GroupOpenId)?.ScopeText,
+                QqProactive = states.GetValueOrDefault(g.GroupOpenId)?.Proactive,
                 g.AddedAt,
                 Config = cfg is null ? null : new
                 {
@@ -138,10 +142,12 @@ public class GroupsController : ControllerBase
         var configs = await _db.PrivateChatConfigs.AsNoTracking().ToListAsync(ct);
         var users = await _db.KnownUsers.AsNoTracking().ToListAsync(ct);
 
+        var profiles = await _db.QqProfiles.AsNoTracking().ToDictionaryAsync(p => p.Id, ct);
         var result = configs.Select(c => new
         {
             c.UserId,
-            Nickname = users.FirstOrDefault(u => u.UserOpenId == c.UserId)?.Nickname,
+            Avatar = profiles.GetValueOrDefault(c.UserId)?.Avatar,
+            Nickname = profiles.GetValueOrDefault(c.UserId)?.Nickname ?? users.FirstOrDefault(u => u.UserOpenId == c.UserId)?.Nickname,
             c.IsEnabled,
             c.IsAdmin
         }).ToList();

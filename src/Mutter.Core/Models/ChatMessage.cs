@@ -15,6 +15,7 @@ public class ChatMessage
     public bool HasImage { get; set; }
     public bool HasAtBot { get; set; }
     public bool IsBotMessage { get; set; }
+    public bool IsCommand { get; set; }
 
     /// <summary>Bot 没被 @ 而自己接的话（择机发言），用于区分“应答”与“插话”。</summary>
     public bool IsProactive { get; set; }

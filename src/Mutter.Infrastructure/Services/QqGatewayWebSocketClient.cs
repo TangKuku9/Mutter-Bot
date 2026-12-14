@@ -19,9 +19,10 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
 
     // INTERACTION intent 安全网：订阅未获授权的 intent 会导致 Identify 直接断连（全站离线），
     // 故带上后若仍秒断，自动摘除该 intent 重连。
-    private readonly bool _interactionIntentRequested;
     private readonly RichUiCapability _richUi;
-    private volatile bool _interactionIntentEnabled;
+    private volatile bool _interactionIntentDisabled;
+    // 面板设置由托管服务在网关启动前加载，此时构造函数可能已执行。
+    private bool InteractionIntentEnabled => _richUi.Options.InteractionIntent && !_interactionIntentDisabled;
     private DateTime _lastIdentifyAt = DateTime.MinValue;
     private int _intentQuickFailStreak;
     private static readonly TimeSpan IntentQuickFailWindow = TimeSpan.FromSeconds(5);
@@ -58,7 +59,7 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
         PropertyNamingPolicy = null
     };
 
-    private bool _isConnected;
+    private volatile bool _isConnected;
     public bool IsConnected
     {
         get => _isConnected;
@@ -96,10 +97,6 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
         _logger = logger;
         _apiBaseUrl = options.Value.ApiBaseUrl;
         _richUi = richUi;
-        _interactionIntentRequested = options.Value.RichUi.InteractionIntent;
-        _interactionIntentEnabled = _interactionIntentRequested;
-        if (_interactionIntentRequested)
-            _logger.LogInformation("RichUi: 已配置订阅 INTERACTION intent（1<<26），未获平台授权时会自动降级");
     }
 
     public async Task ConnectAsync(CancellationToken ct = default)
@@ -448,7 +445,7 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
     /// </summary>
     private void MaybeDegradeInteractionIntent(string where)
     {
-        if (!_interactionIntentEnabled) return;
+        if (!InteractionIntentEnabled) return;
 
         var last = _lastIdentifyAt;
         if (last == DateTime.MinValue) return;
@@ -458,7 +455,7 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
         var streak = Interlocked.Increment(ref _intentQuickFailStreak);
         if (streak < 2) return;
 
-        _interactionIntentEnabled = false;
+        _interactionIntentDisabled = true;
         // 告知 UI 层：收不到互动事件了，不得再下发回调按钮（会自动退回指令按钮/文字链）
         _richUi.ReportInteractionUnavailable();
         _logger.LogError(
@@ -546,7 +543,7 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
     private async Task SendIdentifyAsync(string token, CancellationToken ct)
     {
         var intents = GatewayOp.GroupAndC2CIntent
-            | (_interactionIntentEnabled ? GatewayOp.InteractionIntent : 0);
+            | (InteractionIntentEnabled ? GatewayOp.InteractionIntent : 0);
         var payload = new
         {
             op = GatewayOp.Identify,
@@ -560,7 +557,7 @@ public class QqGatewayWebSocketClient : IQqGatewayConnection, IDisposable
         _lastIdentifyAt = DateTime.UtcNow;
         await SendJsonAsync(payload, ct);
         _logger.LogInformation("已发送 Identify，intents={Intents}（含 INTERACTION={WithInteraction}）",
-            intents, _interactionIntentEnabled);
+            intents, InteractionIntentEnabled);
     }
 
     private async Task SendResumeAsync(string token, CancellationToken ct)

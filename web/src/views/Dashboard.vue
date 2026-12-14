@@ -17,8 +17,9 @@
       <template #health>
         <el-card shadow="never" class="service-health">
           <template #header><div class="card-head"><b>服务状态</b><el-icon aria-hidden="true"><Connection /></el-icon></div></template>
-          <dl class="service-status-list">
-            <div><dt>QQ 网关</dt><dd><el-tag :type="botStatus.stale ? 'info' : status.isConnected ? 'success' : 'danger'" size="small" effect="light">{{ botStatus.stale ? '状态待更新' : status.isConnected ? '已连接' : '未连接' }}</el-tag></dd></div>
+          <dl class="service-status-list service-summary">
+            <div><dt>管理面板</dt><dd><el-tag :type="panelAvailability.type" size="small" effect="light">{{ panelAvailability.text }}</el-tag></dd></div>
+            <div><dt>机器人</dt><dd><el-tag :type="botReadiness.type" size="small" effect="light">{{ botReadiness.text }}</el-tag></dd></div>
             <div><dt>上游 AI</dt><dd><el-tag :type="!runtimeLoaded || runtimeStale ? 'info' : runtime.upstream?.degraded ? 'warning' : 'success'" size="small" effect="light">{{ !runtimeLoaded ? '未获取' : runtimeStale ? '状态待更新' : runtime.upstream?.degraded ? '已降级' : '正常' }}</el-tag></dd></div>
             <div><dt>运行时长</dt><dd>{{ status.uptime || '—' }}</dd></div>
             <div><dt>成功调用 P95</dt><dd>{{ !runtimeLoaded ? '—' : runtime.sampleCount > (runtime.failureCount ?? 0) ? seconds(runtime.p95Ms) : '暂无成功样本' }}</dd></div>
@@ -46,7 +47,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { ChatDotRound, ChatLineRound, Cpu, Coin, Connection } from '@element-plus/icons-vue'
 import api from '../api'
-import { botStatus } from '../botStatus'
+import { botReadiness, botStatus, panelAvailability } from '../botStatus'
 import { useVisiblePolling } from '../useVisiblePolling'
 import RuntimePanel from '../components/RuntimePanel.vue'
 
@@ -116,6 +117,11 @@ onUnmounted(() => qqRequest.abort())
 .connection-details :deep(.el-collapse-item__header) { font-size: 13px; border-bottom: 0; color: var(--panel-text-muted); background: transparent; }
 .connection-details :deep(.el-collapse-item__wrap) { border-bottom: 0; background: transparent; }
 .connection-details :deep(.el-collapse-item__content) { padding-bottom: 0; }
+@media (min-width: 360px) {
+  .service-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+  .service-summary > div { grid-column: 1 / -1; }
+  .service-summary > div:nth-child(-n+2) { grid-column: auto; gap: 6px; padding-top: 0; }
+}
 @media (max-width: 1200px) { .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 /* 矮视口与 RuntimePanel 的紧凑排布共用同一断点：统计卡改为单行摘要，为任务表格腾出高度。 */
 @media (max-height: 970px) {

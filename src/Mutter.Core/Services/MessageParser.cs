@@ -60,8 +60,8 @@ public class MessageParser : IMessageParser
             : (message.MessageType == 103 || roots.Length == 1) && roots.All(element => string.IsNullOrEmpty(element.MessageIndex))
                 ? roots : [];
         var elements = QuoteElements(selected).ToArray();
-        var lines = elements.Where(e => !string.IsNullOrWhiteSpace(e.Content))
-            .Select(e => NormalizeFaceTags(GroupMessageQuote.Clip(e.Content!, GroupMessageQuote.MaxTextLength), false))
+        var lines = elements.Select(e => e.Card?.Describe(e.Content) ?? e.Content).OfType<string>()
+            .Select(text => NormalizeFaceTags(GroupMessageQuote.Clip(text, GroupMessageQuote.MaxTextLength), false))
             .Where(line => line.Length > 0).Distinct(StringComparer.Ordinal);
         var urls = elements.SelectMany(e => e.Attachments ?? [])
             .Where(a => a is { IsImage: true, Url.Length: > 0 and <= 4096 })

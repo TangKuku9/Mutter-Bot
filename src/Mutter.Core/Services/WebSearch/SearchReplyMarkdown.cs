@@ -1,11 +1,14 @@
 using System.Text.RegularExpressions;
 using Mutter.Core.Models;
+using Mutter.Core.Models.QQOfficial;
 
 namespace Mutter.Core.Services.WebSearch;
 
 /// <summary>搜索正文允许简单排版。链接和图片由检索结果构造。</summary>
 public sealed partial record SearchReplyMarkdown(string PlainText, string Text, string? Image)
 {
+    public SearchCard? Card { get; init; }
+
     public const string PromptSuffix = """
 
         本轮联网答复的排版可以用简短标题、加粗和列表。段落间留空行。
@@ -45,7 +48,15 @@ public sealed partial record SearchReplyMarkdown(string PlainText, string Text, 
         var imageSource = PublicUrl(image?.SourceUrl);
         if (imageSource is not null && !sources.Contains(imageSource))
             picture += $"\n\n图片来源：{SourceLink(imageSource)}";
-        return new(plainText, text, picture);
+        var link = PublicUrl(image?.SourceUrl, httpsOnly: true);
+        var title = plainText.Split('\n', 2)[0].Trim();
+        return new(plainText, text, picture)
+        {
+            // 长答案和多来源检索保留全文和所有出处。
+            Card = link is { Length: <= 1024 } && url.Length <= 1024 && sources is [var only] && only == link
+                && title.Length > 0 && plainText.Length is > 0 and <= 200
+                ? new SearchCard(GroupMessageQuote.Clip(title, 50), plainText, link, url) : null
+        };
     }
 
     internal static string? PublicUrl(string? value, bool httpsOnly = false)

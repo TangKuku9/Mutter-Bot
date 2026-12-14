@@ -28,6 +28,7 @@ public sealed class ProactiveWorkflow
     private readonly RuntimeOptions _runtime;
     private readonly GroupStickerReplies? _stickerReplies;
     private readonly RichUiCapability? _richUi;
+    private readonly IConversationWorkQueue _queue;
 
     public ProactiveWorkflow(
         IServiceScopeFactory scopeFactory,
@@ -37,7 +38,7 @@ public sealed class ProactiveWorkflow
         IAiChatService ai,
         IContextBuilder contextBuilder,
         ILogger<ProactiveWorkflow> logger, TimeProvider clock, RuntimeOptions runtime,
-        GroupStickerReplies? stickerReplies = null, RichUiCapability? richUi = null)
+        IConversationWorkQueue queue, GroupStickerReplies? stickerReplies = null, RichUiCapability? richUi = null)
     {
         _scopeFactory = scopeFactory;
         _observe = observe;
@@ -50,6 +51,7 @@ public sealed class ProactiveWorkflow
         _runtime = runtime;
         _stickerReplies = stickerReplies;
         _richUi = richUi;
+        _queue = queue;
     }
 
     public async Task RunAsync(ProactiveWindow window, CancellationToken ct)
@@ -276,6 +278,7 @@ public sealed class ProactiveWorkflow
             ? (int?)stickerId : null;
         var onlineQuery = data.StickerQuery is { ValueKind: JsonValueKind.String } query ? query.GetString() : null;
         var sticker = searchUsed ? null : GroupStickerReplies.Select(stickerChoices, localId, onlineQuery);
+        _queue.BeginProactiveDelivery(window.GroupId, ct);
         var result = await _speaker.SpeakAsync(window, line, config, deliveryDeadline.Token, usage, sticker);
         if (result.Outcome is ProactiveOutcomes.SentPassive or ProactiveOutcomes.SentActive)
             _observe.MarkSent(window.GroupId, _clock.GetUtcNow().UtcDateTime);

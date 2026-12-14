@@ -270,7 +270,7 @@ public sealed class AutomaticMemoryRepository(AppDbContext db, TimeProvider cloc
             .SingleOrDefaultAsync(ct);
         if (groupSnapshot is not { IsEnabled: true }) return null;
         var pending = await db.ChatMessages.AsNoTracking().AnyAsync(m => m.ChatType == 0 && m.GroupId == groupId
-            && m.Id > snapshot.LastProcessedRowId && !m.IsBotMessage
+            && m.Id > snapshot.LastProcessedRowId && !m.IsBotMessage && !m.IsCommand
             && (groupSnapshot.TriggerMode == 2 || m.HasAtBot), ct);
         if (!pending)
         {
@@ -300,7 +300,7 @@ public sealed class AutomaticMemoryRepository(AppDbContext db, TimeProvider cloc
         if (state.QuotaDay != day) { state.QuotaDay = day; state.CallsToday = 0; }
         if (state.CallsToday >= PerGroupDailyCalls) return null;
         var allowed = db.ChatMessages.AsNoTracking().Where(m => m.ChatType == 0 && m.GroupId == groupId
-            && m.Id > state.LastProcessedRowId && !m.IsBotMessage);
+            && m.Id > state.LastProcessedRowId && !m.IsBotMessage && !m.IsCommand);
         // 重试固定原批次上界；后来到达的消息不能跟着旧批次的第三次坏输出一起被跳过。
         if (state.RetryThroughRowId > state.LastProcessedRowId)
             allowed = allowed.Where(m => m.Id <= state.RetryThroughRowId);
@@ -452,7 +452,7 @@ public sealed class AutomaticMemoryRepository(AppDbContext db, TimeProvider cloc
         {
             var ids = batch.Messages.Select(m => m.Id).ToList();
             var live = await db.ChatMessages.AsNoTracking().Where(m => ids.Contains(m.Id) && m.GroupId == batch.GroupId
-                && m.ChatType == 0 && !m.IsBotMessage && (batch.TriggerMode == 2 || m.HasAtBot)).ToDictionaryAsync(m => m.Id, ct);
+                && m.ChatType == 0 && !m.IsBotMessage && !m.IsCommand && (batch.TriggerMode == 2 || m.HasAtBot)).ToDictionaryAsync(m => m.Id, ct);
             var items = await db.GroupMemoryItems.Where(i => i.GroupId == batch.GroupId).ToListAsync(ct);
             foreach (var op in (patch.Operations ?? []).Take(5))
             {

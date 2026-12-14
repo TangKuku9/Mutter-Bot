@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using System.Text.Json;
 
 namespace Mutter.Core.Models.QQOfficial;
 
@@ -11,7 +12,7 @@ public class GroupRobotEvent
     public string? OpMemberOpenid { get; set; }
 
     [JsonPropertyName("timestamp")]
-    public string? Timestamp { get; set; }
+    public JsonElement? Timestamp { get; set; }
 }
 
 public class FriendEvent
@@ -20,13 +21,18 @@ public class FriendEvent
     public string Openid { get; set; } = string.Empty;
 
     [JsonPropertyName("timestamp")]
-    public string? Timestamp { get; set; }
+    public JsonElement? Timestamp { get; set; }
 }
 
 public class MsgOptEvent
 {
     [JsonPropertyName("user_openid")]
     public string? UserOpenid { get; set; }
+
+    [JsonPropertyName("openid")]
+    public string? Openid { get; set; }
+
+    public string? UserId => string.IsNullOrWhiteSpace(Openid) ? UserOpenid : Openid;
 
     [JsonPropertyName("group_openid")]
     public string? GroupOpenid { get; set; }

@@ -12,7 +12,7 @@ using Mutter.Core.Models.QQOfficial;
 
 namespace Mutter.Infrastructure.Services;
 
-public class QqBotApiService : IQqBotApiService
+public class QqBotApiService : IQqBotApiService, IQqPrivateTransport
 {
     private readonly HttpClient _httpClient;
     private readonly AccessTokenManager _tokenManager;
@@ -37,7 +37,7 @@ public class QqBotApiService : IQqBotApiService
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
-        var resp = await SendAsync(HttpMethod.Get, "/users/@me", null, ct);
+        using var resp = await SendAsync(HttpMethod.Get, "/users/@me", null, ct);
         await EnsureSuccessAsync(resp, ct);
 
         var json = await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, ct);
@@ -78,17 +78,42 @@ public class QqBotApiService : IQqBotApiService
         return receipt;
     }
 
-    public async Task<string?> SendPrivateRichAsync(string userOpenId, OutboundMessage msg, CancellationToken ct = default)
+    public async Task TypingAsync(string peer, string message, int sequence, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Post, $"/v2/users/{QqCommunity.Segment(peer)}/messages",
+            new { msg_type = 6, msg_id = message, msg_seq = sequence, input_notify = new { input_type = 1, input_second = 10 } }, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task<QqMessageReceipt> StreamAsync(string peer, string message, int sequence, int index,
+        string? streamId, string delta, bool finished, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object>
+        {
+            ["msg_id"] = message, ["msg_seq"] = sequence, ["index"] = index,
+            ["input_mode"] = "append", ["input_state"] = finished ? 10 : 1,
+            ["content_type"] = "text", ["content_raw"] = delta
+        };
+        if (streamId != null) body["stream_msg_id"] = streamId;
+        using var response = await SendAsync(HttpMethod.Post, $"/v2/users/{QqCommunity.Segment(peer)}/stream_messages", body, ct);
+        await EnsureSuccessAsync(response, ct);
+        return await ReadSentMessageAsync(response, ct);
+    }
+
+    public async Task<string?> SendPrivateRichAsync(string userOpenId, OutboundMessage msg, CancellationToken ct = default) =>
+        (await SendPrivateWithReceiptAsync(userOpenId, msg, ct)).MessageId;
+
+    public async Task<QqMessageReceipt> SendPrivateWithReceiptAsync(string userOpenId, OutboundMessage msg, CancellationToken ct = default)
     {
         var body = SendMessageRequest.From(msg);
-        var resp = await SendAsync(HttpMethod.Post, $"/v2/users/{userOpenId}/messages", body, ct);
+        using var resp = await SendAsync(HttpMethod.Post, $"/v2/users/{userOpenId}/messages", body, ct);
         await EnsureSuccessAsync(resp, ct);
 
-        var sentId = (await ReadSentMessageAsync(resp, ct)).MessageId;
+        var receipt = await ReadSentMessageAsync(resp, ct);
         _logger.LogDebug(
             "已发送私聊消息: user={UserOpenId}, msgType={MsgType}, sentId={SentId}, msg={Message}",
-            userOpenId, body.MsgType, sentId ?? "-", Describe(msg));
-        return sentId;
+            userOpenId, body.MsgType, receipt.MessageId ?? "-", Describe(msg));
+        return receipt;
     }
 
     public async Task<bool> DeleteGroupMessageAsync(string groupOpenId, string messageId, CancellationToken ct = default)
@@ -97,9 +122,15 @@ public class QqBotApiService : IQqBotApiService
 
         try
         {
-            var resp = await SendAsync(HttpMethod.Delete, $"/v2/groups/{groupOpenId}/messages/{messageId}", null, ct);
+            using var resp = await SendAsync(HttpMethod.Delete, $"/v2/groups/{groupOpenId}/messages/{messageId}", null, ct);
             await EnsureSuccessAsync(resp, ct);
             return true;
+        }
+        catch (QqApiException ex) when (ex.ErrCode is 40064009 or 40064010)
+        {
+            _logger.LogDebug("消息已由 {Actor} 撤回 group={GroupOpenId}, messageId={MessageId}",
+                ex.ErrCode == 40064010 ? "本机器人" : "其他成员", groupOpenId, messageId);
+            return ex.ErrCode == 40064010;
         }
         catch (QqApiException ex) when (ex.ErrCode == 40064004)
         {
@@ -139,7 +170,7 @@ public class QqBotApiService : IQqBotApiService
 
     public async Task ReplyInteractionAsync(string interactionId, InteractionReply reply, CancellationToken ct = default)
     {
-        var resp = await SendAsync(HttpMethod.Put, $"/interactions/{interactionId}", reply.ToWire(), ct);
+        using var resp = await SendAsync(HttpMethod.Put, $"/interactions/{interactionId}", reply.ToWire(), ct);
         await EnsureSuccessAsync(resp, ct);
     }
 
@@ -162,7 +193,7 @@ public class QqBotApiService : IQqBotApiService
                 url = url,
                 srv_send_msg = false
             };
-            var resp = await SendAsync(HttpMethod.Post, "/v2/files/upload", body, ct);
+            using var resp = await SendAsync(HttpMethod.Post, "/v2/files/upload", body, ct);
             await EnsureSuccessAsync(resp, ct);
 
             var json = await resp.Content.ReadFromJsonAsync<JsonElement>(JsonOptions, ct);
@@ -237,7 +268,7 @@ public class QqBotApiService : IQqBotApiService
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string relativePath, object? body, CancellationToken ct)
     {
         var token = await _tokenManager.GetTokenAsync(ct);
-        var request = new HttpRequestMessage(method, $"{_apiBaseUrl.TrimEnd('/')}{relativePath}");
+        using var request = new HttpRequestMessage(method, $"{_apiBaseUrl.TrimEnd('/')}{relativePath}");
         request.Headers.Authorization = new AuthenticationHeaderValue("QQBot", token);
 
         if (body != null)
@@ -246,6 +277,14 @@ public class QqBotApiService : IQqBotApiService
         }
 
         return await _httpClient.SendAsync(request, ct);
+    }
+
+    internal async Task<JsonElement> RequestAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        using var response = await SendAsync(method, path, body, ct);
+        await EnsureSuccessAsync(response, ct);
+        var raw = await response.Content.ReadAsStringAsync(ct);
+        return string.IsNullOrWhiteSpace(raw) ? default : JsonSerializer.Deserialize<JsonElement>(raw);
     }
 
     private async Task EnsureSuccessAsync(HttpResponseMessage resp, CancellationToken ct)
@@ -265,7 +304,7 @@ public class QqBotApiService : IQqBotApiService
 
         if (!resp.IsSuccessStatusCode || (result != null && !result.IsSuccess))
         {
-            var errCode = result?.ErrCode ?? (int)resp.StatusCode;
+            var errCode = result?.ErrCode is int err and not 0 ? err : result?.Code is int code and not 0 ? code : (int)resp.StatusCode;
             var message = result?.Message ?? resp.ReasonPhrase ?? resp.StatusCode.ToString();
             var traceId = result?.TraceId;
             throw new QqApiException(errCode, message, traceId, (int)resp.StatusCode);

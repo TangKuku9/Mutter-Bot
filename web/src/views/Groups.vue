@@ -5,6 +5,7 @@
         <div class="card-head">
           <b>群列表与配置</b>
           <div class="group-actions">
+            <QqReplySettings />
             <el-button size="small" @click="markdownDialog = true">QQ Markdown</el-button>
             <el-button size="small" @click="load">刷新</el-button>
           </div>
@@ -12,7 +13,7 @@
       </template>
       <el-table :data="groups" v-loading="loading" stripe>
         <el-table-column prop="name" label="群名" min-width="140">
-          <template #default="{ row }">{{ row.name || '（未命名）' }}</template>
+          <template #default="{ row }">{{ row.name || row.qqName || '（未命名）' }}</template>
         </el-table-column>
         <el-table-column label="群 OpenId" min-width="150" show-overflow-tooltip>
           <template #default="{ row }"><code>{{ row.groupOpenId }}</code></template>
@@ -40,13 +41,19 @@
         <el-table-column v-if="!narrow" label="加入时间" width="160">
           <template #default="{ row }">{{ fmt(row.addedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="QQ 接收" width="118">
+          <template #default="{ row }"><el-tag size="small" :type="row.qqScope === '全部消息' ? 'success' : 'info'">{{ row.qqScope || '未知' }}</el-tag></template>
+        </el-table-column>
+        <el-table-column label="操作" width="162" fixed="right">
           <template #default="{ row }">
+            <el-button size="small" @click="qqGroup = row">QQ 能力</el-button>
             <el-button size="small" type="primary" plain @click="edit(row)">编辑</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
+
+    <QqGroupDialog v-if="qqGroup" :group="qqGroup" @close="qqGroup = null; load()" />
 
     <el-dialog v-model="dialog" :before-close="closeEditor" width="560px">
       <template #header>
@@ -58,7 +65,7 @@
       <el-form :model="form" label-width="110px" v-if="form">
         <el-form-item label="群名">
           <el-input v-model="form.name" maxlength="50" clearable
-            placeholder="仅面板内显示；QQ 不向普通机器人提供群名称" />
+            placeholder="手工备注优先，留空可显示同步的 QQ 群名" />
         </el-form-item>
         <el-form-item label="启用响应">
           <el-switch v-model="form.isEnabled" />
@@ -79,7 +86,7 @@
           <router-link :to="{ path: '/stickers', query: { group: editingId } }">管理本群图库与发送策略</router-link>
         </el-form-item>
         <el-form-item label="@ 识别码">
-          <el-input v-model="form.botMentionOpenId" clearable placeholder="留空 = 认不出有人 @ 机器人" />
+          <el-input v-model="form.botMentionOpenId" clearable placeholder="默认自动识别，旧版事件可填识别码" />
           <ParamHelpButton :label="helpLabel('botMentionOpenId')" @click="openHelp('botMentionOpenId')" />
         </el-form-item>
         <el-form-item label="人设">
@@ -164,11 +171,14 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import QqReplySettings from '../components/QqReplySettings.vue'
 import { useUnsavedChanges } from '../useUnsavedChanges'
 import { useParamHelp } from '../paramHelp'
 import { useMediaQuery } from '../useMediaQuery'
 import ParamHelpButton from '../components/ParamHelpButton.vue'
 import ParamHelpDrawer from '../components/ParamHelpDrawer.vue'
+import QqGroupDialog from '../components/QqGroupDialog.vue'
+const qqGroup = ref(null)
 import GroupMarkdownSettings from '../components/GroupMarkdownSettings.vue'
 
 // 窄屏收起加入时间等次要列，保留群名/OpenId 身份列与操作列（操作列固定在右侧）
@@ -243,9 +253,9 @@ const HELP = {
     title: '@ 识别码',
     value: (f) => (f.botMentionOpenId ? '已填写' : '未填写'),
     lines: [
-      '开了「围观并记录全部消息」后，QQ 不再单独下发 @ 事件，只能靠消息正文里的 <@识别码> 判断有没有人 @ 它。',
+      '优先使用 QQ 的直接 @ 事件和结构化提及信息，缺少这些信息时才检查正文。',
       '填机器人在本群的 member openid，一串十六进制。跨群通常是同一个值，可以直接复制。',
-      '留空的后果是有人 @ 它也没人理。'
+      '正常收到 @ 时可留空。'
     ]
   },
   activeCharacter: {
@@ -380,7 +390,7 @@ onMounted(load)
 
 <style scoped>
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.group-actions { display: flex; }
+.group-actions { display: flex; flex-wrap: wrap; row-gap: 8px; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; }
 /* 摘要读取失败与上次更新是当前状态，不是参数说明 */
 .sub-hint { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.5; }

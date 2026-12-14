@@ -3,7 +3,11 @@
     <template #header>
       <div class="card-head">
         <b>私聊白名单</b>
-        <div>
+        <div class="chat-actions">
+          <QqReplySettings />
+          <el-popconfirm title="向所有私聊用户的菜单添加新对话、搜索和帮助？现有菜单项会保留。" width="280" @confirm="publishMenu">
+            <template #reference><el-button size="small" :loading="publishing">发布 QQ 菜单</el-button></template>
+          </el-popconfirm>
           <el-button size="small" @click="load">刷新</el-button>
           <el-button size="small" type="primary" @click="dialog = true">添加用户</el-button>
         </div>
@@ -11,11 +15,16 @@
     </template>
 
     <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
-      title="仅白名单内且启用的用户私聊会被响应；标记管理员后可在私聊中使用 / 开头的内置命令。" />
+      title="未配置的用户默认允许私聊。关闭响应可停用指定用户的私聊，管理员可以使用管理指令。" />
 
+    <QqFeedback />
     <el-table :data="list" v-loading="loading" stripe>
       <el-table-column prop="nickname" label="昵称" width="160">
-        <template #default="{ row }">{{ row.nickname || '（未知）' }}</template>
+        <template #default="{ row }">
+          <img v-if="row.avatar" :src="row.avatar" width="24" height="24" alt="" referrerpolicy="no-referrer"
+            loading="lazy" style="border-radius:50%;vertical-align:middle;margin-right:6px" />
+          {{ row.nickname || '（未知）' }}
+        </template>
       </el-table-column>
       <el-table-column prop="userId" label="用户 OpenId" show-overflow-tooltip>
         <template #default="{ row }"><code>{{ row.userId }}</code></template>
@@ -32,8 +41,9 @@
             :aria-label="`管理员 ${row.nickname || row.userId}`" @change="toggle(row, 'isAdmin')" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="90">
+      <el-table-column label="操作" width="170">
         <template #default="{ row }">
+          <el-button size="small" :loading="isToggling(row.userId)" @click="syncUser(row)">同步资料</el-button>
           <el-popconfirm :title="`确定移除 ${row.nickname || row.userId}？`" @confirm="remove(row)">
             <template #reference>
               <el-button size="small" type="danger" plain>移除</el-button>
@@ -64,6 +74,20 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import QqReplySettings from '../components/QqReplySettings.vue'
+import QqFeedback from '../components/QqFeedback.vue'
+
+const publishing = ref(false)
+async function publishMenu() {
+  publishing.value = true
+  try { await api.post('/qq/menu'); ElMessage.success('QQ 私聊菜单已更新') }
+  finally { publishing.value = false }
+}
+async function syncUser(row) {
+  togglingIds.value.add(row.userId)
+  try { await api.post('/qq/users/' + encodeURIComponent(row.userId) + '/sync'); await load() }
+  finally { togglingIds.value.delete(row.userId) }
+}
 
 const list = ref([])
 const loading = ref(false)
@@ -124,5 +148,6 @@ onMounted(load)
 </script>
 
 <style scoped>
-.card-head { display: flex; justify-content: space-between; align-items: center; }
+.card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.chat-actions { display: flex; flex-wrap: wrap; row-gap: 8px; }
 </style>

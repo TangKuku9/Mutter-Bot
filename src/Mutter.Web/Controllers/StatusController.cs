@@ -27,11 +27,12 @@ public class StatusController : ControllerBase
         {
             // AssemblyInformationalVersion 带提交元数据（261109+hash），展示时归一化为 261109。
             Version = Mutter.Core.AppVersion.Current,
+            PanelOnline = true,
             IsConnected = _connection.IsConnected,
             BotQQ = _apiService.BotId,
             BotNickname = _apiService.BotName,
             Uptime = $"{(int)uptime.TotalHours}h {uptime.Minutes}m {uptime.Seconds}s",
-            WebPanelPort = 5188
+            WebPanelPort = HttpContext.Connection.LocalPort
         }));
     }
 }

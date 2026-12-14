@@ -1,11 +1,7 @@
 namespace Mutter.Core.Services;
 
 /// <summary>
-/// 机器人群内 @ 判定。开启群全量消息后，QQ 不再单独下发 GROUP_AT_MESSAGE_CREATE，
-/// 只把消息塞进 GROUP_MESSAGE_CREATE，事件类型里"@ 了 bot"这个信息就此丢失 ——
-/// 线上表现是围观档下 @ 它完全不理。好在 content 里仍带着机器人群内识别码的 at 段
-/// （形如 &lt;@36CD…&gt;），只能靠它判。识别码由面板按群配置：它是 QQ 下发的 openid，
-/// 不能写死在代码里。
+/// 缺少结构化 mentions 信息时，用已配置的识别码匹配正文中的旧式 @ 标记。
 /// </summary>
 public static class BotMention
 {

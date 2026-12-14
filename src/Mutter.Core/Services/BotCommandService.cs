@@ -3,241 +3,250 @@ using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Mutter.Core.Interfaces;
-using Mutter.Core.Models.Config;
+using Mutter.Core.Models;
 
 namespace Mutter.Core.Services;
 
-public class BotCommandService
+internal sealed record CommandReply(string Text, string Markdown, AiChatResponse? Ai = null, string? OperationId = null, bool MentionAll = false);
+
+public sealed partial class BotCommandService
 {
     private readonly IServiceScopeFactory _scopeFactory;
-    private readonly IQqBotApiService _apiService;
+    private readonly TimeProvider _clock;
     private readonly ILogger<BotCommandService> _logger;
+    private readonly Command[] _commands;
 
-    private const string HelpText =
-        """
-        Available commands:
-        /help - Show this help
-        /status - Bot status
-        /groups - List all groups
-        /group on <groupOpenId> - Enable group
-        /group off <groupOpenId> - Disable group
-        /private on <userOpenId> - Allow private chat
-        /private off <userOpenId> - Block private chat
-        /char list - List available characters
-        /char set <name> - Switch character (admin only)
-        /char reset - Reset to default character
-        """;
+    [Flags]
+    private enum ChatScope { Group = 1, Private = 2, Both = Group | Private }
 
-    public BotCommandService(
-        IServiceScopeFactory scopeFactory,
-        IQqBotApiService apiService,
-        ILogger<BotCommandService> logger)
+    private sealed record Command(string Path, string? Parameters, string Description, ChatScope Scope, bool AdminOnly,
+        Func<Invocation, CancellationToken, Task<CommandReply>> Run)
+    {
+        public string Root { get; } = Path.Split(' ', 2)[0];
+        public string Usage => Parameters is null ? Path : $"{Path} {Parameters}";
+    }
+
+    private readonly record struct Invocation(ChatMessage Message, string? Role, bool IsAdmin, ChatScope Scope,
+        IServiceProvider Services, string Arguments = "", string Usage = "")
+    {
+        public IConfigRepository Config => Services.GetRequiredService<IConfigRepository>();
+        public string GroupId => Message.GroupId!;
+    }
+
+    public BotCommandService(IServiceScopeFactory scopeFactory, TimeProvider clock, ILogger<BotCommandService> logger)
     {
         _scopeFactory = scopeFactory;
-        _apiService = apiService;
+        _clock = clock;
         _logger = logger;
+
+        _commands =
+        [
+            new("/help", null, "查看可用指令", ChatScope.Both, false, (request, _) => Task.FromResult(Help(request))),
+            new("/whoami", null, "查看 Mutter 识别到的身份", ChatScope.Both, false, (request, _) => Task.FromResult(WhoAmI(request))),
+            new("/status", null, "查看本群的生效设置", ChatScope.Group, false, GroupStatusAsync),
+            new("/status", null, "查看机器人运行状态和用量", ChatScope.Private, true, PrivateStatusAsync),
+            new("/groups", null, "查看已知群及群 OpenID", ChatScope.Private, true, GroupListAsync),
+            new("/group on", "<群 OpenID>", "启用指定群", ChatScope.Private, true, (request, ct) => ToggleGroupAsync(request, true, ct)),
+            new("/group off", "<群 OpenID>", "停用指定群", ChatScope.Private, true, (request, ct) => ToggleGroupAsync(request, false, ct)),
+            new("/private on", "<用户 OpenID>", "允许指定用户私聊", ChatScope.Private, true, (request, ct) => TogglePrivateAsync(request, true, ct)),
+            new("/private off", "<用户 OpenID>", "关闭指定用户的私聊", ChatScope.Private, true, (request, ct) => TogglePrivateAsync(request, false, ct)),
+            new("/char list", null, "列出可选人设", ChatScope.Both, true, CharacterListAsync),
+            new("/char current", null, "查看本群生效人设", ChatScope.Group, false, CurrentCharacterAsync),
+            new("/char set", "<名称>", "切换本群人设", ChatScope.Group, true, SetCharacterAsync),
+            new("/char reset", null, "恢复使用全局人设", ChatScope.Group, true, ResetCharacterAsync),
+            new("/proactive status", null, "查看择机发言开关和静默时段", ChatScope.Group, false, ProactiveStatusAsync),
+            new("/proactive on", null, "允许本群择机发言", ChatScope.Group, true, (request, ct) => ToggleProactiveAsync(request, true, ct)),
+            new("/proactive off", null, "关闭本群择机发言", ChatScope.Group, true, (request, ct) => ToggleProactiveAsync(request, false, ct)),
+            new("/proactive quiet", "<起始小时> <结束小时>", "设置北京时间静默时段", ChatScope.Group, true, SetQuietHoursAsync),
+            new("/group mode", "<at/observe>", "切换本群普通消息的记录模式", ChatScope.Group, true, SetGroupModeAsync),
+            new("/memory status", null, "查看本群记忆使用状态", ChatScope.Group, false, MemoryStatusAsync),
+            new("/memory use", "<on/off>", "切换本群记忆使用开关", ChatScope.Group, true, SetMemoryUseAsync),
+            new("/sticker collect", "<on/off>", "切换本群表情自动收集", ChatScope.Group, true, SetStickerCollectionAsync),
+            new("/sticker reply", "<on/off>", "切换本群回复使用表情", ChatScope.Group, true, SetStickerRepliesAsync),
+            new("/notice", null, "查看本群公告与入群须知", ChatScope.Group, false, NoticeAsync),
+            new("/announce", "确认 <正文>", "通知全体成员（每天一次）", ChatScope.Group, true, AnnounceAsync),
+            new("/summary", "[条数]", "总结本群已记录的消息（默认 30 条）", ChatScope.Group, true, SummarizeAsync),
+            new("/search", "<问题>", "使用已配置的联网搜索回答问题", ChatScope.Both, false, SearchAsync),
+            new("/new", null, "开启一轮新的私聊上下文", ChatScope.Private, false, StartPrivateConversationAsync)
+        ];
     }
 
-    public static bool LooksLikeCommand(string text) =>
-        text.TrimStart().StartsWith('/');
+    private static bool LooksLikeCommand(string text) => text.AsSpan().TrimStart().StartsWith("/", StringComparison.Ordinal);
+    private static bool IsGroupAdmin(string? role) => role is "owner" or "admin";
 
-    public async Task<string> ExecuteAsync(string senderId, string text, CancellationToken ct = default)
+    public bool IsRegistered(string text)
     {
-        var parts = text.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var cmd = parts[0].ToLowerInvariant();
+        if (!LooksLikeCommand(text)) return false;
+        var root = Split(text, 2)[0];
+        return _commands.Any(command => command.Root.Equals(root, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal bool ShouldHandleGroup(string text, string? role) =>
+        IsRegistered(text) || (IsGroupAdmin(role) && LooksLikeCommand(text));
+
+    internal async Task<bool> ShouldHandlePrivateAsync(string text, string senderId, CancellationToken ct)
+    {
+        if (!LooksLikeCommand(text)) return false;
+        if (IsRegistered(text)) return true;
+
+        using var scope = _scopeFactory.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<IConfigRepository>().IsPrivateChatAdminAsync(senderId, ct);
+    }
+
+    internal async Task<CommandReply> ExecuteAsync(ChatMessage message, string? role, CancellationToken ct)
+    {
+        var parts = Split(message.PlainText, 2);
+        var root = parts[0].ToLowerInvariant();
+        var arguments = parts.Length == 2 ? parts[1] : string.Empty;
 
         try
         {
-            return cmd switch
+            using var scope = _scopeFactory.CreateScope();
+            var scene = message.GroupId is null ? ChatScope.Private : ChatScope.Group;
+            var isAdmin = scene == ChatScope.Group ? IsGroupAdmin(role)
+                : await scope.ServiceProvider.GetRequiredService<IConfigRepository>().IsPrivateChatAdminAsync(message.UserId, ct);
+            var request = new Invocation(message, role, isAdmin, scene, scope.ServiceProvider);
+            var matches = _commands.Where(command => command.Root == root && (command.Scope & scene) != 0).ToArray();
+            if (matches.Length == 0)
             {
-                "/help" => HelpText,
-                "/status" => await BuildStatusAsync(ct),
-                "/groups" => await BuildGroupListAsync(ct),
-                "/group" => await ToggleGroupAsync(parts, ct),
-                "/private" => await TogglePrivateAsync(senderId, parts, ct),
-                "/char" => await HandleCharacterAsync(senderId, parts, ct),
-                _ => $"Unknown command {cmd}. Send /help for available commands."
-            };
+                var knownRoot = _commands.Any(command => command.Root == root);
+                return Note(knownRoot ? "当前聊天场景没有这条指令。发送 /help 查看可用指令。"
+                    : "未知指令。发送 /help 查看可用指令。");
+            }
+
+            var command = matches.FirstOrDefault(item => item.Path == root);
+            if (command is null)
+            {
+                var subcommand = Split(arguments, 2);
+                if (subcommand.Length > 0)
+                {
+                    var path = $"{root} {subcommand[0]}";
+                    command = matches.FirstOrDefault(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
+                    if (command is null && _commands.Any(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
+                        return Note("当前聊天场景没有这条指令。发送 /help 查看可用指令。");
+                }
+                if (command is null)
+                    return matches.Any(item => CanRun(item, request)) ? Help(request, matches) : PermissionRequired(scene);
+                arguments = subcommand.Length == 2 ? subcommand[1] : string.Empty;
+            }
+
+            if (!CanRun(command, request)) return PermissionRequired(scene);
+            request = request with { Arguments = arguments, Usage = command.Usage };
+            if (command.Parameters is null && arguments.Length > 0) return Usage(request);
+
+            return await command.Run(request, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException)
+        {
+            return Note("指令处理超时，请稍后再试。");
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Command failed: {Command}", text);
-            return "Command execution failed. Please try again.";
+            _logger.LogError(ex, "Chat command {Command} failed in {ChatType}", root, message.ChatType);
+            return Note("指令执行失败，请稍后再试。");
         }
     }
 
-    public async Task<string> ExecuteGroupCommandAsync(string senderId, string text, string groupId, string? senderRole, CancellationToken ct = default)
+    private CommandReply Help(Invocation request, IEnumerable<Command>? commands = null)
     {
-        var parts = text.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var cmd = parts[0].ToLowerInvariant();
+        var items = (commands ?? _commands).Where(command => CanRun(command, request) && (command.Scope & request.Scope) != 0).ToArray();
+        const string title = "可用指令";
+        return new CommandReply(
+            title + "\n" + string.Join("\n", items.Select(command => $"{command.Usage}  {command.Description}")),
+            $"**{title}**\n\n" + string.Join("\n", items.Select(command => $"- `{command.Usage}` · {command.Description}")));
+    }
 
-        var isAdmin = senderRole is "owner" or "admin";
+    private static bool CanRun(Command command, Invocation request) => !command.AdminOnly || request.IsAdmin;
 
-        try
+    private static CommandReply WhoAmI(Invocation request)
+    {
+        if (request.Scope == ChatScope.Private)
+            return List("当前身份", $"私聊身份 · {(request.IsAdmin ? "私聊管理员" : "普通用户")}",
+                $"用户 OpenID · {request.Message.UserId}");
+        var role = request.Role switch
         {
-            return cmd switch
+            "owner" => "群主",
+            "admin" => "群管理员",
+            "member" => "普通成员",
+            _ => "普通成员（QQ 未提供可识别的群角色）"
+        };
+        return List("当前身份", $"群聊身份 · {role}");
+    }
+
+    private async Task<CommandReply> PrivateStatusAsync(Invocation request, CancellationToken ct)
+    {
+        var messages = request.Services.GetRequiredService<IMessageRepository>();
+        using var process = Process.GetCurrentProcess();
+        var uptime = _clock.GetUtcNow().UtcDateTime - process.StartTime.ToUniversalTime();
+        var today = _clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8)).Date.AddHours(-8);
+        return List("Mutter 运行状态",
+            $"运行时长 · {(int)uptime.TotalHours} 小时 {uptime.Minutes} 分钟",
+            $"消息总数 · {await messages.CountMessagesAsync(null, ct)}",
+            $"今日消息 · {await messages.CountMessagesAsync(DateTime.SpecifyKind(today, DateTimeKind.Utc), ct)}",
+            $"AI 调用 · {await messages.CountAiCallsAsync(ct)}",
+            $"已知 Token · {await messages.SumTokensAsync(ct)}");
+    }
+
+    private static async Task<CommandReply> GroupListAsync(Invocation request, CancellationToken ct)
+    {
+        var groups = await request.Config.GetKnownGroupsAsync(ct);
+        if (groups.Count == 0) return Note("当前没有已知群。");
+        var enabled = (await request.Config.GetAllGroupConfigsAsync(ct)).Where(group => group.IsEnabled)
+            .Select(group => group.GroupId).ToHashSet(StringComparer.Ordinal);
+        return List("已知群", groups.Select(group =>
+            $"{group.GroupName} · {OnOff(enabled.Contains(group.GroupId))} · {group.GroupId}").ToArray());
+    }
+
+    private static async Task<CommandReply> ToggleGroupAsync(Invocation request, bool enabled, CancellationToken ct)
+    {
+        if (Split(request.Arguments, 2) is not [var groupId]) return Usage(request);
+        await request.Config.UpdateGroupConfigAsync(groupId, group => group.IsEnabled = enabled, ct);
+        return Note($"群 {groupId} 已{OnOff(enabled)}。");
+    }
+
+    private static async Task<CommandReply> TogglePrivateAsync(Invocation request, bool enabled, CancellationToken ct)
+    {
+        if (Split(request.Arguments, 2) is not [var userId]) return Usage(request);
+        if (!enabled && userId == request.Message.UserId) return Note("这条指令只能关闭其他用户的私聊。");
+        await request.Config.SetPrivateChatEnabledAsync(userId, enabled, ct);
+        return Note($"用户 {userId} 的私聊已{OnOff(enabled)}。");
+    }
+
+    private static string[] Split(string text, int count) =>
+        text.Split((char[]?)null, count, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static CommandReply PermissionRequired(ChatScope scope) => Note(scope == ChatScope.Group
+        ? "此指令需要群主或群管理员权限。发送 /whoami 可查看当前身份。"
+        : "此指令需要 Mutter 私聊管理员权限。发送 /whoami 可查看当前身份。");
+
+    private static CommandReply Usage(Invocation request) =>
+        new($"用法 · {request.Usage}", $"**用法** · `{request.Usage}`");
+
+    private static CommandReply Note(string text) => new(text, EscapeMarkdown(text));
+
+    private static CommandReply List(string title, params string[] lines) =>
+        new(title + "\n" + string.Join("\n", lines),
+            $"**{EscapeMarkdown(title)}**\n\n" + string.Join("\n", lines.Select(line => "- " + EscapeMarkdown(line.ReplaceLineEndings(" ")))));
+
+    private static string OnOff(bool enabled) => enabled ? "开启" : "关闭";
+
+    private static string EscapeMarkdown(string text)
+    {
+        var escaped = new StringBuilder(text.Length);
+        foreach (var character in text)
+        {
+            switch (character)
             {
-                "/char" => await HandleCharacterGroupAsync(senderId, parts, groupId, isAdmin, ct),
-                _ => $"Unknown command {cmd}."
-            };
+                case '&': escaped.Append("&amp;"); break;
+                case '<': escaped.Append("&lt;"); break;
+                case '>': escaped.Append("&gt;"); break;
+                case '\\' or '*' or '_' or '`' or '[' or ']' or '~' or '|':
+                    escaped.Append('\\').Append(character);
+                    break;
+                default: escaped.Append(character); break;
+            }
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Group command failed: {Command}", text);
-            return "Command execution failed.";
-        }
-    }
-
-    private async Task<string> BuildStatusAsync(CancellationToken ct)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var messageRepo = scope.ServiceProvider.GetRequiredService<IMessageRepository>();
-
-        var uptime = DateTime.Now - Process.GetCurrentProcess().StartTime;
-        var total = await messageRepo.CountMessagesAsync(null, ct);
-        var today = await messageRepo.CountMessagesAsync(DateTime.Today.ToUniversalTime(), ct);
-        var aiCalls = await messageRepo.CountAiCallsAsync(ct);
-        var tokens = await messageRepo.SumTokensAsync(ct);
-
-        return $"""
-            Bot Status
-            Uptime: {(int)uptime.TotalHours}h {uptime.Minutes}m
-            Total messages: {total}
-            Today: {today}
-            AI calls: {aiCalls}
-            Tokens used: {tokens}
-            """;
-    }
-
-    private async Task<string> BuildGroupListAsync(CancellationToken ct)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-
-        var groups = await configRepo.GetKnownGroupsAsync(ct);
-        if (groups.Count == 0) return "No groups found.";
-
-        var configs = await configRepo.GetAllGroupConfigsAsync(ct);
-        var enabledSet = configs.Where(c => c.IsEnabled).Select(c => c.GroupId).ToHashSet();
-
-        var sb = new StringBuilder("Groups:\n");
-        foreach (var g in groups)
-        {
-            sb.AppendLine($"{(enabledSet.Contains(g.GroupId) ? "[ON]" : "[OFF]")} {g.GroupName} ({g.GroupId})");
-        }
-        return sb.ToString().TrimEnd();
-    }
-
-    private async Task<string> ToggleGroupAsync(string[] parts, CancellationToken ct)
-    {
-        if (parts.Length < 3 || (parts[1] != "on" && parts[1] != "off"))
-            return "Usage: /group on|off <groupOpenId>";
-
-        var groupId = parts[2];
-        var enable = parts[1] == "on";
-
-        using var scope = _scopeFactory.CreateScope();
-        var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-
-        var config = await configRepo.GetGroupConfigAsync(groupId, ct) ?? new GroupConfig { GroupId = groupId };
-        config.IsEnabled = enable;
-        await configRepo.SaveGroupConfigAsync(config, ct);
-
-        return $"Group {groupId} {(enable ? "enabled" : "disabled")}";
-    }
-
-    private async Task<string> TogglePrivateAsync(string senderId, string[] parts, CancellationToken ct)
-    {
-        if (parts.Length < 3 || (parts[1] != "on" && parts[1] != "off"))
-            return "Usage: /private on|off <userOpenId>";
-
-        var userId = parts[2];
-        var enable = parts[1] == "on";
-
-        if (!enable && userId == senderId)
-            return "Cannot disable your own private chat.";
-
-        using var scope = _scopeFactory.CreateScope();
-        var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-        await configRepo.SetPrivateChatEnabledAsync(userId, enable, ct);
-
-        return $"User {userId} private chat {(enable ? "allowed" : "blocked")}";
-    }
-
-    private async Task<string> HandleCharacterAsync(string senderId, string[] parts, CancellationToken ct)
-    {
-        if (parts.Length < 2) return "Usage: /char list|set <name>|reset";
-
-        var subCmd = parts[1].ToLowerInvariant();
-        return subCmd switch
-        {
-            "list" => await BuildCharacterListAsync(ct),
-            _ => "Use /char list to see available characters."
-        };
-    }
-
-    private async Task<string> HandleCharacterGroupAsync(string senderId, string[] parts, string groupId, bool isAdmin, CancellationToken ct)
-    {
-        if (parts.Length < 2) return "Usage: /char list|set <name>|reset";
-
-        var subCmd = parts[1].ToLowerInvariant();
-        return subCmd switch
-        {
-            "list" => await BuildCharacterListAsync(ct),
-            "set" => await SetCharacterAsync(parts, groupId, isAdmin, ct),
-            "reset" => await ResetCharacterAsync(groupId, isAdmin, ct),
-            _ => "Usage: /char list|set <name>|reset"
-        };
-    }
-
-    private async Task<string> BuildCharacterListAsync(CancellationToken ct)
-    {
-        using var scope = _scopeFactory.CreateScope();
-        var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-        var customs = await configRepo.GetCustomCharactersAsync(ct);
-
-        var sb = new StringBuilder("Available characters:\n");
-        foreach (var c in AiCharacter.GetDefaults())
-        {
-            sb.AppendLine($"  {c.Name} - {c.Description}");
-        }
-        foreach (var c in customs)
-        {
-            sb.AppendLine($"  {c.Name} - {c.Description} (custom)");
-        }
-        return sb.ToString().TrimEnd();
-    }
-
-    private async Task<string> SetCharacterAsync(string[] parts, string groupId, bool isAdmin, CancellationToken ct)
-    {
-        if (!isAdmin) return "Only group admins can change characters.";
-        if (parts.Length < 3) return "Usage: /char set <name>";
-
-        var charName = parts[2];
-
-        using var scope = _scopeFactory.CreateScope();
-        var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-        var customs = await configRepo.GetCustomCharactersAsync(ct);
-        var character = AiCharacter.Resolve(charName, customs);
-        if (character == null) return $"Unknown character: {charName}. Use /char list to see available characters.";
-
-        var config = await configRepo.GetGroupConfigAsync(groupId, ct) ?? new GroupConfig { GroupId = groupId, IsEnabled = true };
-        config.ActiveCharacter = character.Name;
-        await configRepo.SaveGroupConfigAsync(config, ct);
-
-        return $"Character set to: {character.Name} ({character.Description})";
-    }
-
-    private async Task<string> ResetCharacterAsync(string groupId, bool isAdmin, CancellationToken ct)
-    {
-        if (!isAdmin) return "Only group admins can change characters.";
-
-        using var scope = _scopeFactory.CreateScope();
-        var configRepo = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-        var config = await configRepo.GetGroupConfigAsync(groupId, ct) ?? new GroupConfig { GroupId = groupId, IsEnabled = true };
-        config.ActiveCharacter = null;
-        await configRepo.SaveGroupConfigAsync(config, ct);
-
-        return "Character reset to default.";
+        return escaped.ToString();
     }
 }

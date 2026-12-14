@@ -28,7 +28,6 @@ const operationDetail = (seq) => ({
   deliveries: seq > 0 ? [{ id: 'd-1', state: 'sent_active', content: '合成回复内容' }] : []
 })
 const staticFixtures = {
-  '/api/status': { isConnected: false },
   '/api/chat/stats': { totalMessages: 100, todayMessages: 10, aiCallCount: 88, totalTokensUsed: 5000 },
   '/api/config/qqbot': { botQQ: '10001', appId: 'app-1', apiBaseUrl: 'https://api.example.test', botNickname: '合成机器人' }
 }
@@ -39,11 +38,15 @@ const nudgePolling = (page) => page.evaluate(() => document.dispatchEvent(new Ev
 async function setup(page, { gateRuntime = false } = {}) {
   const state = {
     runtime: runtimePayload(), runtimeRequests: 0, runtimeHold: gateRuntime ? gate() : null,
+    status: { panelOnline: true, isConnected: false, webPanelPort: 6281 },
     opRequests: 0, opServed: 0, opMode: 'ok', opGate: null
   }
   await page.route('**/hub/**', route => route.fulfill({ status: 503, body: '' }))
   await page.route('**/api/**', async route => {
     const pathname = new URL(route.request().url()).pathname
+    if (pathname === '/api/status') {
+      return state.status ? route.fulfill({ json: state.status }) : route.fulfill({ status: 503 })
+    }
     if (pathname === '/api/runtime') {
       state.runtimeRequests++
       if (state.runtimeHold) await state.runtimeHold.promise
@@ -64,6 +67,26 @@ async function setup(page, { gateRuntime = false } = {}) {
   await expect(page.locator('.runtime-tabs')).toBeVisible()
   return state
 }
+
+test('面板在线与机器人就绪独立显示，并展示实际监听端口', async ({ page }) => {
+  const state = await setup(page)
+  const health = page.locator('.service-health')
+  await expect(health.getByText('在线', { exact: true })).toBeVisible()
+  await expect(health.getByText('未就绪', { exact: true })).toBeVisible()
+  await expect(page.locator('.panel-status')).toHaveText('机器人未就绪')
+
+  state.status.isConnected = true
+  await nudgePolling(page)
+  await expect(health.getByText('已就绪', { exact: true })).toBeVisible()
+  await expect(health.getByText('在线', { exact: true })).toBeVisible()
+
+  await page.getByRole('link', { name: '面板设置' }).click()
+  await expect(page.getByText('6281', { exact: true })).toBeVisible()
+  state.status = null
+  await page.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(page.getByText('暂不可用', { exact: true })).toBeVisible()
+  await expect(page.locator('.panel-status')).toHaveText('机器人状态待更新')
+})
 
 const pageMetrics = (page) => page.evaluate(() => {
   const main = document.querySelector('.panel-main')

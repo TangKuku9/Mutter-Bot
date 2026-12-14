@@ -30,6 +30,8 @@ public sealed class ConversationWorkQueue(
         public bool Background { get; } = Background;
         public bool Coalesceable { get; } = Coalesceable;
         public bool Claimed { get; set; }
+        public CancellationTokenSource? Evaluation { get; set; }
+        public Task? Yielded { get; set; }
         public ConversationReplyBatch? ReplyBatch { get; } = ReplyBatch;
         /// <summary>可变：同会话的后续 @ 合并进来时刷新，给这条回复多争取一次执行机会。</summary>
         public DateTimeOffset ExpiresAt { get; set; }
@@ -38,7 +40,8 @@ public sealed class ConversationWorkQueue(
     }
 
     private readonly object _gate = new();
-    private readonly Dictionary<string, Queue<Work>> _sessions = new();
+    // 同一群的两类任务独立排队，诊断仍使用原会话 ID。用户任务之间保持严格串行。
+    private readonly Dictionary<(string Id, bool Background), Queue<Work>> _sessions = new();
     private readonly Queue<string> _foreground = new();
     private readonly Queue<string> _background = new();
     private readonly Channel<bool> _ready = Channel.CreateUnbounded<bool>(new UnboundedChannelOptions
@@ -66,7 +69,7 @@ public sealed class ConversationWorkQueue(
         lock (_gate)
         {
             if (!_accepting) { _rejected++; return EnqueueResult.Rejected; }
-            _sessions.TryGetValue(conversationId, out var queue);
+            _sessions.TryGetValue((conversationId, background), out var queue);
             if (coalesce && !background && queue is not null)
             {
                 // 热点群收敛：同会话已有可合并的排队回复时，这条 @ 不再单独排队。
@@ -84,13 +87,14 @@ public sealed class ConversationWorkQueue(
                     return EnqueueResult.Coalesced;
                 }
             }
-            // 合并不增加容量占用，满队列时仍可吸收同会话输入。
-            if (_outstanding >= _capacity || queue?.Count >= _perConversationCap)
+            // 合并不增加容量占用。避免大量待评估的群把最后一个用户排队位置也占满。
+            var admissionLimit = background && _capacity > 1 ? _capacity - 1 : _capacity;
+            if (_outstanding >= admissionLimit || queue?.Count >= _perConversationCap)
             { _rejected++; return EnqueueResult.Rejected; }
             if (queue is null)
             {
                 queue = new Queue<Work>();
-                _sessions.Add(conversationId, queue);
+                _sessions.Add((conversationId, background), queue);
                 (background ? _background : _foreground).Enqueue(conversationId);
                 _ready.Writer.TryWrite(true);
             }
@@ -100,8 +104,39 @@ public sealed class ConversationWorkQueue(
                 ExpiresAt = clock.GetUtcNow() + (maxQueueAge ?? _defaultQueueAge)
             });
             _outstanding++;
+            // 已领取但还没投递的同群评估放弃本轮。CancelAsync 同步标记取消，
+            // 令牌回调在锁外运行；即使旧模型请求退出较慢，也不占用该群的前台队列。
+            if (!background && _sessions.TryGetValue((conversationId, true), out var evaluations)
+                && evaluations.Peek() is { Evaluation: { } evaluation, Yielded: null } active)
+                active.Yielded = evaluation.CancelAsync();
             return EnqueueResult.Accepted;
         }
+    }
+
+    public void BeginProactiveDelivery(string groupId, CancellationToken workToken)
+    {
+        lock (_gate)
+        {
+            workToken.ThrowIfCancellationRequested();
+            if (_sessions.TryGetValue(($"g:{groupId}", true), out var pending)
+                && pending.Peek() is { Evaluation: { } evaluation } active && evaluation.Token == workToken)
+                active.Evaluation = null;
+        }
+    }
+
+    // 在 _gate 内调用。跳过仍有用户任务的群，其他群的后台工作可继续。
+    private (string Id, Work Work)? TakeReady()
+    {
+        if (_foreground.TryDequeue(out var user))
+            return (user, _sessions[(user, false)].Peek());
+        if (_backgroundInFlight > 0) return null;
+        for (var n = _background.Count; n > 0; n--)
+        {
+            var id = _background.Dequeue();
+            if (!_sessions.ContainsKey((id, false))) return (id, _sessions[(id, true)].Peek());
+            _background.Enqueue(id);
+        }
+        return null;
     }
 
     public ConversationQueueSnapshot Snapshot()
@@ -139,13 +174,14 @@ public sealed class ConversationWorkQueue(
         {
             string id;
             Work work;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             lock (_gate)
             {
-                // 主动工作最多占一个执行槽，给直接应答保留容量。唤醒信号允许合并/过期。
-                if (_foreground.Count == 0 && (_background.Count == 0 || _backgroundInFlight >= 1)) continue;
-                id = (_foreground.Count > 0 ? _foreground : _background).Dequeue();
-                work = _sessions[id].Peek();
+                if (TakeReady() is not { } ready) continue;
+                (id, work) = ready;
                 work.Claimed = true;
+                if (work.Background && id.StartsWith("g:", StringComparison.Ordinal))
+                    work.Evaluation = deadline;
                 _running++;
                 if (work.Background) _backgroundInFlight++;
             }
@@ -164,15 +200,16 @@ public sealed class ConversationWorkQueue(
                 else
                 {
                     work.Trace.Start();
-                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     deadline.CancelAfter(_workDeadline);
                     await work.Run(deadline.Token);
                 }
             }
             catch (OperationCanceledException)
             {
-                state = ct.IsCancellationRequested ? "cancelled" : "timeout";
-                work.Trace.Outcome(state);
+                bool yielded;
+                lock (_gate) yielded = work.Yielded is not null;
+                state = ct.IsCancellationRequested || yielded ? "cancelled" : "timeout";
+                work.Trace.Outcome(state, yielded ? "让位于本群用户请求" : null);
             }
             catch (Exception ex)
             {
@@ -188,11 +225,12 @@ public sealed class ConversationWorkQueue(
                     _running--;
                     _recent.Enqueue(work.Trace);
                     while (_recent.Count > 100) _recent.Dequeue();
-                    var queue = _sessions[id];
+                    var key = (id, work.Background);
+                    var queue = _sessions[key];
                     queue.Dequeue();
                     _outstanding--;
                     if (work.Background) _backgroundInFlight--;
-                    if (queue.Count == 0) _sessions.Remove(id);
+                    if (queue.Count == 0) _sessions.Remove(key);
                     else
                     {
                         (queue.Peek().Background ? _background : _foreground).Enqueue(id);
@@ -204,6 +242,11 @@ public sealed class ConversationWorkQueue(
                         _ready.Writer.TryComplete();
                         _drained.TrySetResult();
                     }
+                }
+                if (work.Yielded is { } cancellation)
+                {
+                    try { await cancellation; }
+                    catch (Exception ex) { logger.LogWarning(ex, "取消择机评估时回调失败 conversation={Conversation}", id); }
                 }
             }
         }

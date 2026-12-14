@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations.Schema;
+
 namespace Mutter.Core.Models;
 
 public static class DeliveryStates
@@ -17,7 +19,13 @@ public sealed class OutgoingReply
     public string? PeerUserId { get; set; }
     public string BotId { get; set; } = string.Empty;
     public string? ReplyToMessageId { get; set; }
+    /// <summary>当前群 @ 消息的 msg_idx，仅用于显示引用，与被动回复 msg_id 分开。</summary>
+    [NotMapped] public string? ReplyToMessageIndex { get; set; }
     public string Content { get; set; } = string.Empty;
+    [NotMapped]
+    public bool IsCommand { get; set; }
+    [NotMapped] public bool Interaction { get; set; }
+    [NotMapped] public bool MentionAll { get; set; }
     public bool IsProactive { get; set; }
     public string? Model { get; set; }
     public string? AiOperationId { get; set; }

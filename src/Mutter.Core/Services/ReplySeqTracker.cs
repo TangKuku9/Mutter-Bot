@@ -9,6 +9,7 @@ namespace Mutter.Core.Services;
 public sealed class ReplySeqTracker
 {
     private const int PruneThreshold = 2000;
+    private long _nextPrune;
 
     private readonly ConcurrentDictionary<string, (int Seq, DateTime SeenAt)> _counters = new();
 
@@ -20,12 +21,14 @@ public sealed class ReplySeqTracker
         var now = DateTime.UtcNow;
         var seq = _counters.AddOrUpdate(msgId, _ => (1, now), (_, v) => (v.Seq + 1, now)).Seq;
 
-        if (_counters.Count > PruneThreshold)
+        var next = Volatile.Read(ref _nextPrune);
+        if (now.Ticks >= next && _counters.Count > PruneThreshold
+            && Interlocked.CompareExchange(ref _nextPrune, now.AddMinutes(1).Ticks, next) == next)
         {
-            var cutoff = now.AddMinutes(-10);
+            var cutoff = now.AddMinutes(-60);
             foreach (var kv in _counters)
             {
-                if (kv.Value.SeenAt < cutoff) _counters.TryRemove(kv.Key, out _);
+                if (kv.Value.SeenAt < cutoff) _counters.TryRemove(kv);
             }
         }
 

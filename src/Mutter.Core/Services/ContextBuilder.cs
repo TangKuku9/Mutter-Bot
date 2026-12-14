@@ -318,10 +318,6 @@ public partial class ContextBuilder : IContextBuilder
             }
             else
             {
-                // 此前这里会跳过"游戏指令消息"（签到/突破/修行等）以免造成
-                // "说了没人答"的半截对话、让 AI 脑补系统回复。该功能已随修仙域移到
-                // xianxia 分支，主分支不再有这类消息，故移除该过滤。
-                // 若将来并入其它"用户指令 + 系统代答"型功能，需把这条排除逻辑加回来。
                 conversation.Add(("user", $"[{msg.UserName}]: {msg.PlainText}"));
             }
         }

@@ -83,28 +83,28 @@ public class ConfigRepository : IConfigRepository
     {
         var entity = await _dbContext.GroupConfigs
             .FirstOrDefaultAsync(g => g.GroupId == groupId, ct);
-        if (entity == null) return null;
-
-        return new GroupConfig
-        {
-            GroupId = entity.GroupId,
-            IsEnabled = entity.IsEnabled,
-            TriggerMode = entity.TriggerMode,
-            CustomSystemPrompt = entity.CustomSystemPrompt,
-            CustomTemperature = entity.CustomTemperature,
-            AiProactiveEnabled = entity.AiProactiveEnabled,
-            AutoCollectStickers = entity.AutoCollectStickers,
-            UseStickersInReplies = entity.UseStickersInReplies,
-            UseStickersInProactive = entity.UseStickersInProactive,
-            StickerReplyTendency = entity.StickerReplyTendency,
-            StickerProactiveTendency = entity.StickerProactiveTendency,
-            StickerIntervalMinutes = entity.StickerIntervalMinutes,
-            ProactiveOverrides = ProactiveOverridesCodec.Decode(entity.ProactiveOverridesJson),
-            BotMentionOpenId = entity.BotMentionOpenId,
-            ActiveCharacter = entity.ActiveCharacter,
-            MemoryInjectionEnabled = entity.MemoryInjectionEnabled
-        };
+        return entity is null ? null : ToGroupConfig(entity);
     }
+
+    private static GroupConfig ToGroupConfig(GroupConfigEntity entity) => new()
+    {
+        GroupId = entity.GroupId,
+        IsEnabled = entity.IsEnabled,
+        TriggerMode = entity.TriggerMode,
+        CustomSystemPrompt = entity.CustomSystemPrompt,
+        CustomTemperature = entity.CustomTemperature,
+        AiProactiveEnabled = entity.AiProactiveEnabled,
+        AutoCollectStickers = entity.AutoCollectStickers,
+        UseStickersInReplies = entity.UseStickersInReplies,
+        UseStickersInProactive = entity.UseStickersInProactive,
+        StickerReplyTendency = entity.StickerReplyTendency,
+        StickerProactiveTendency = entity.StickerProactiveTendency,
+        StickerIntervalMinutes = entity.StickerIntervalMinutes,
+        ProactiveOverrides = ProactiveOverridesCodec.Decode(entity.ProactiveOverridesJson),
+        BotMentionOpenId = entity.BotMentionOpenId,
+        ActiveCharacter = entity.ActiveCharacter,
+        MemoryInjectionEnabled = entity.MemoryInjectionEnabled
+    };
 
     public async Task SaveAiConfigAsync(AiConfig config, CancellationToken ct = default)
     {
@@ -165,13 +165,26 @@ public class ConfigRepository : IConfigRepository
         await _dbContext.SaveChangesAsync(ct);
     }
 
-    public async Task SaveGroupConfigAsync(GroupConfig config, CancellationToken ct = default)
+    public Task SaveGroupConfigAsync(GroupConfig config, CancellationToken ct = default) =>
+        WriteGroupConfigAsync(config.GroupId, _ => config, ct);
+
+    public Task<GroupConfig> UpdateGroupConfigAsync(string groupId, Action<GroupConfig> update, CancellationToken ct = default) =>
+        WriteGroupConfigAsync(groupId, entity =>
+        {
+            var config = entity is null ? new GroupConfig { GroupId = groupId, IsEnabled = true } : ToGroupConfig(entity);
+            update(config);
+            return config;
+        }, ct);
+
+    private async Task<GroupConfig> WriteGroupConfigAsync(string groupId, Func<GroupConfigEntity?, GroupConfig> change,
+        CancellationToken ct)
     {
         // 群开关/记录模式变化会递增记忆状态的 Revision 并发令牌；与记忆任务相交时
         // 必须让群配置与失效标记同事务提交，否则整次保存会因令牌冲突失败。
         await using var tx = await _dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var entity = await _dbContext.GroupConfigs
-            .FirstOrDefaultAsync(g => g.GroupId == config.GroupId, ct);
+            .FirstOrDefaultAsync(g => g.GroupId == groupId, ct);
+        var config = change(entity);
         if (entity is not null && (entity.IsEnabled != config.IsEnabled || entity.TriggerMode != config.TriggerMode))
             await AutomaticMemoryRepository.InvalidateAsync(_dbContext, config.GroupId, _clock.GetUtcNow().UtcDateTime, ct);
 
@@ -221,6 +234,7 @@ public class ConfigRepository : IConfigRepository
 
         await _dbContext.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        return config;
     }
 
     /// <summary>
@@ -382,7 +396,7 @@ public class ConfigRepository : IConfigRepository
                 AddedAt = DateTime.UtcNow
             });
         }
-        else
+        else if (name is not null)
         {
             entity.Name = name;
         }
@@ -403,7 +417,7 @@ public class ConfigRepository : IConfigRepository
                 AddedAt = DateTime.UtcNow
             });
         }
-        else
+        else if (name is not null)
         {
             entity.Name = name;
         }
@@ -424,7 +438,7 @@ public class ConfigRepository : IConfigRepository
                 AddedAt = DateTime.UtcNow
             });
         }
-        else
+        else if (nickname != null)
         {
             entity.Nickname = nickname;
         }

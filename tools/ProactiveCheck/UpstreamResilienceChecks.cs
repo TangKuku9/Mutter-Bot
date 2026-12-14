@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
@@ -178,6 +179,81 @@ internal static partial class RuntimeChecks
             clock.Advance(TimeSpan.FromMinutes(1));
             Require(!limited.IsDegraded, "healthy traffic may recover after the full server cooldown");
         }
+    }
+
+    private static async Task ForegroundRateLimitRetryAsync()
+    {
+        await using var env = await TestEnvironment.CreateAsync();
+        var ai = env.Services.GetRequiredService<IAiChatService>();
+        var config = env.Config();
+        static HttpResponseMessage Limited(RetryConditionHeaderValue retryAfter)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("synthetic limit") };
+            response.Headers.RetryAfter = retryAfter;
+            return response;
+        }
+
+        foreach (var gemini in new[] { false, true })
+        {
+            var requests = env.Http.Requests.Count;
+            var firstAt = 0L;
+            var retryAfter = gemini ? new RetryConditionHeaderValue(env.Clock.GetUtcNow().AddSeconds(1))
+                : new RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
+            env.Http.Handler = (_, _, _) =>
+            {
+                if (env.Http.Requests.Count == requests + 1)
+                {
+                    firstAt = Stopwatch.GetTimestamp();
+                    return Task.FromResult(Limited(retryAfter));
+                }
+                Require(Stopwatch.GetElapsedTime(firstAt) >= TimeSpan.FromMilliseconds(850), "retry waits for Retry-After");
+                return Task.FromResult(gemini
+                    ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                        """{"candidates":[{"content":{"parts":[{"text":"合成回复"}]}}]}""") }
+                    : JsonReply("合成回复"));
+            };
+            var reply = await ai.ChatAsync("s", [("user", "u")], config with { Protocol = gemini ? "gemini" : "openai" });
+            Require(reply.Content == "合成回复" && env.Http.Requests.Count == requests + 2
+                && env.Http.Requests[requests] == env.Http.Requests[requests + 1],
+                "foreground chat retries the same URL and payload once and returns the successful model answer");
+        }
+
+        var before = env.Http.Requests.Count;
+        env.Http.Handler = (_, _, _) => Task.FromResult(Limited(new RetryConditionHeaderValue(TimeSpan.FromMinutes(10))));
+        Require(await CaptureAsync(() => ai.ChatAsync("s", [("user", "u")], config)) is AiRequestException { StatusCode: 429 }
+            && env.Http.Requests.Count == before + 1, "a Retry-After beyond the reply deadline must not be replayed early");
+
+        before = env.Http.Requests.Count;
+        env.Http.Handler = (_, _, _) => Task.FromResult(Limited(new RetryConditionHeaderValue(TimeSpan.Zero)));
+        using (var operation = AiCallScope.Begin(default, maxAttempts: 1))
+            Require(await CaptureAsync(() => ai.ChatAsync("s", [("user", "u")], config, operation.Token))
+                is AiRequestException { StatusCode: 429 } && env.Http.Requests.Count == before + 1,
+                "rate-limit retry cannot exceed the operation's attempt allowance");
+
+        before = env.Http.Requests.Count;
+        var handler = env.Services.GetRequiredService<MessageEventHandler>();
+        await handler.HandleDispatchAsync(MentionEvent("repeated-limit", "USER", "合成用户", "蓝湾展览几点开门？"));
+        await DrainMentionQueueAsync(env.Services.GetRequiredService<ConversationWorkQueue>());
+        using (var scope = env.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var calls = await db.AiCallRecords.Where(c => c.TriggerMessageId == "repeated-limit").ToListAsync();
+            Require(env.Http.Requests.Count == before + 2 && calls.Count == 2 && calls.All(c => c.HttpStatus == 429)
+                && calls.Select(c => c.OperationId).Distinct().Count() == 1
+                && await db.OutgoingReplies.AnyAsync(r => r.ReplyToMessageId == "repeated-limit"
+                    && r.State == DeliveryStates.Sent && r.Content == "AI 服务暂时限流，请稍后再试。"),
+                "repeated 429 stops at one audited retry and sends the rate-limit notice");
+        }
+
+        before = env.Http.Requests.Count;
+        using var cancel = new CancellationTokenSource();
+        env.Http.Handler = (_, _, _) =>
+        {
+            cancel.CancelAfter(TimeSpan.FromMilliseconds(250));
+            return Task.FromResult(Limited(new RetryConditionHeaderValue(TimeSpan.FromSeconds(30))));
+        };
+        Require(await CaptureAsync(() => ai.ChatAsync("s", [("user", "u")], config, cancel.Token)) is OperationCanceledException
+            && env.Http.Requests.Count == before + 1, "cancellation interrupts the delay without sending a retry");
     }
 
     private static async Task ProactiveRecoveryAsync()

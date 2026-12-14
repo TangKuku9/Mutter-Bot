@@ -24,27 +24,18 @@ public sealed class GatewayHostedService(
         try
         {
             await tokens.InitializeAsync(stoppingToken);
-            try
-            {
-                await api.InitializeAsync(stoppingToken);
-                messages.SetBotId(api.BotId);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
-            catch (Exception ex) { logger.LogWarning(ex, "Bot 信息初始化失败，连接后重试"); }
+            await TryInitializeBotInfoAsync(stoppingToken);
             await gateway.ConnectAsync(stoppingToken);
             await foreach (var connected in _states.Reader.ReadAllAsync(stoppingToken))
             {
                 try
                 {
-                    if (connected && string.IsNullOrEmpty(api.BotId))
-                    {
-                        await api.InitializeAsync(stoppingToken);
-                        messages.SetBotId(api.BotId);
-                    }
                     await notifications.NotifyConnectionStatusAsync(connected, connected ? "已连接" : "已断开");
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
                 catch (Exception ex) { logger.LogWarning(ex, "网关状态通知失败"); }
+                if (connected && string.IsNullOrEmpty(api.BotId))
+                    await TryInitializeBotInfoAsync(stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
@@ -63,6 +54,17 @@ public sealed class GatewayHostedService(
                 gateway.ConnectionStateChanged -= OnConnectionStateChanged;
             }
         }
+    }
+
+    private async Task TryInitializeBotInfoAsync(CancellationToken ct)
+    {
+        try
+        {
+            await api.InitializeAsync(ct);
+            messages.SetBotId(api.BotId);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { logger.LogWarning(ex, "机器人资料初始化失败"); }
     }
 
     private void OnConnectionStateChanged(object? sender, bool connected) => _states.Writer.TryWrite(connected);

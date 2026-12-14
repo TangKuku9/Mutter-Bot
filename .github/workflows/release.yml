@@ -14,7 +14,7 @@ concurrency:
 env:
   # 固定 SDK/运行时 patch：应用层包只在运行时版本一致时可用；runner 自动升级会让
   # 每次发布都悄悄变成“必须下完整包”。升级运行时应当是一次显式提交。
-  DOTNET_VERSION: '10.0.404'
+  DOTNET_VERSION: '10.0.405'
   NODE_VERSION: '22'
 
 jobs:
@@ -290,7 +290,7 @@ jobs:
           | Linux x64 | \`mutter-bot-v${version}-linux-x64-self-contained.tar.gz\` | \`mutter-bot-v${version}-linux-x64-framework-dependent.tar.gz\` |
 
           - **self-contained**：内置 .NET 10 LTS 运行时，解压即用。
-          - **framework-dependent**：需预装 ASP.NET Core Runtime 10.0.15 或更新的 10.0 补丁。
+          - **framework-dependent**：需预装 ASP.NET Core Runtime 10.0.16 或更新的 10.0 补丁。
           - 公网面板需要 HTTPS；首次改密通过本机或 SSH 转发完成，详见包内 \`docs/public-panel-security.md\`。
           - 面板内更新优先下载 \`*-app.zip\` 应用层包（约 5-6MB）；运行时版本变化时自动改用完整包。
           - \`update.json\` 是更新清单，\`update.json.sig\` 是可选签名；旧版本仍按完整包更新。

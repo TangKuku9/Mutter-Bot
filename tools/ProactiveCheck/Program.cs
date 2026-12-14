@@ -35,6 +35,7 @@ using Mutter.Web.Services;
 //   dotnet run --project tools/ProactiveCheck -- --memory-production-sim
 //   dotnet run --project tools/ProactiveCheck -- --memory-production-sim --scenarios-only
 // --logic-only 跑第 1~3 段及合成临时库运行时回归，供 CI 使用（第 4~6 段需要源库副本）。
+if (args.Contains("--qq-only")) return await RuntimeChecks.RunAsync(qqOnly: true) ? 0 : 1;
 var logicOnly = args.Contains("--logic-only");
 if (args.Contains("--connections-only")) return await AiConnectionChecks.RunAsync() ? 0 : 1;
 if (args.Contains("--runtime-only")) return await RuntimeChecks.RunAsync() ? 0 : 1;
@@ -239,13 +240,13 @@ Check(imgWindow.CollectImages(0).Count == 0 && imgWindow.CollectImages(9).Count 
 Check(new ProactiveWindow
 {
     GroupId = "G1", Messages = new[] { new ObservedMessage("a", "b", "m", now) },
-    LastMessageId = "m", LastMessageUtcAt = now.AddMinutes(-4)
-}.PassiveSlotAlive(now), "被动槽位 4 分钟内视为有效");
+    LastMessageId = "m", LastMessageUtcAt = now.AddMinutes(-59)
+}.PassiveSlotAlive(now), "被动槽位 59 分钟内视为有效");
 Check(!new ProactiveWindow
 {
     GroupId = "G1", Messages = new[] { new ObservedMessage("a", "b", "m", now) },
-    LastMessageId = "m", LastMessageUtcAt = now.AddMinutes(-6)
-}.PassiveSlotAlive(now), "被动槽位 6 分钟后视为过期");
+    LastMessageId = "m", LastMessageUtcAt = now.AddMinutes(-60)
+}.PassiveSlotAlive(now), "被动槽位 60 分钟后视为过期");
 Check(!new ProactiveWindow
 {
     GroupId = "G1", Messages = Array.Empty<ObservedMessage>(),

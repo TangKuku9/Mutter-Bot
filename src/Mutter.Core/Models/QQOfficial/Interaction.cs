@@ -77,6 +77,8 @@ public class InteractionData
 
 public class InteractionResolved
 {
+    [JsonPropertyName("feedback_opt")] public string? Feedback { get; set; }
+    [JsonPropertyName("checked")] public int? Checked { get; set; }
     [JsonPropertyName("button_data")]
     public string? ButtonData { get; set; }
 

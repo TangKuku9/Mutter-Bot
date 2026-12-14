@@ -7,7 +7,9 @@ public class AuthorUser
     [JsonPropertyName("user_openid")]
     public string UserOpenid { get; set; } = string.Empty;
 
-    /// <summary>用户昵称。官方事件体已提供，用于面板展示真实道号与首行 @ 占宽估算。</summary>
+    [JsonPropertyName("avatar")]
+    public string? Avatar { get; set; }
+
     [JsonPropertyName("username")]
     public string? Username { get; set; }
 }
@@ -26,7 +28,9 @@ public class AuthorMember
     [JsonPropertyName("bot")]
     public bool Bot { get; set; }
 
-    /// <summary>群成员昵称（历史上未解析，导致面板只能显示“道友XXXX”）。</summary>
+    [JsonPropertyName("avatar")]
+    public string? Avatar { get; set; }
+
     [JsonPropertyName("username")]
     public string? Username { get; set; }
 
@@ -66,8 +70,38 @@ public class MessageScene
     public static bool IsStableIndex(string? value) => value?.StartsWith("REFIDX_", StringComparison.Ordinal) == true;
 }
 
+public sealed class Mention
+{
+    [JsonPropertyName("member_openid")] public string? MemberId { get; set; }
+    [JsonPropertyName("is_you")] public bool? IsYou { get; set; }
+    [JsonPropertyName("scope")] public string? Scope { get; set; }
+}
+
+public sealed class SharedCard
+{
+    [JsonPropertyName("ark_type")] public string? Type { get; set; }
+    [JsonPropertyName("fields")] public System.Text.Json.JsonElement Fields { get; set; }
+
+    public string Describe(string? text)
+    {
+        if (Type is not ("tuwen" or "feed" or "miniapp" or "video_share" or "music_together" or "picture")
+            || Fields.ValueKind != System.Text.Json.JsonValueKind.Object) return text ?? "";
+        var parts = new List<string>();
+        foreach (var key in new[] { "source", "title", "desc" })
+            if (Fields.TryGetProperty(key, out var field) && field.ValueKind == System.Text.Json.JsonValueKind.String
+                && field.GetString()?.Trim() is { Length: > 0 } value)
+                parts.Add(GroupMessageQuote.Clip(value.ReplaceLineEndings(" "), 240));
+        return parts.Count == 0 ? text ?? "" : $"{text}\n[分享卡片摘要，未读取原文或视频] {string.Join(" · ", parts)}".Trim();
+    }
+}
+
 public class C2cMessageEvent
 {
+    [JsonPropertyName("message_scene")] public MessageScene? MessageScene { get; set; }
+    [JsonPropertyName("message_type")] public int? MessageType { get; set; }
+    [JsonPropertyName("msg_elements")] public List<MessageElement?>? MessageElements { get; set; }
+    [JsonPropertyName("ark_data")] public SharedCard? Card { get; set; }
+
     [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
 
@@ -87,6 +121,9 @@ public class C2cMessageEvent
 // Serves both GROUP_AT_MESSAGE_CREATE and GROUP_MESSAGE_CREATE; the handler distinguishes by event name (t).
 public class GroupMessageEvent
 {
+    [JsonPropertyName("mentions")] public List<Mention?>? Mentions { get; set; }
+    [JsonPropertyName("ark_data")] public SharedCard? Card { get; set; }
+
     [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
 
@@ -117,6 +154,8 @@ public class GroupMessageEvent
 
 public sealed class MessageElement
 {
+    [JsonPropertyName("ark_data")] public SharedCard? Card { get; set; }
+
     [JsonPropertyName("msg_idx")]
     public string? MessageIndex { get; set; }
 

@@ -115,6 +115,7 @@ Mutter 是一个基于 **.NET 10 LTS** 与 **QQ 官方机器人 API**（WebSocke
 ## 核心特性
 
 ### 1. 智能会话与上下文管理
+- **QQ 机器人功能** 支持自动识别 @、逐群权限诊断、群公告问答、私聊流式回复、图文卡片与反馈统计。群管理和私聊白名单页面均可打开「QQ 回复设置」。发布群指令面板和私聊菜单的步骤见 [QQ 功能与启用说明](docs/qq-features.md)。
 - **多模型兼容**：支持 OpenAI 标准兼容接口，流式/单次生成响应。
 - **群级与专属人设**：支持群聊独立提示词、个性化人设切换（`/char`）。
 - **多模态图文识别**：群消息图片自动下载转存并送入视觉模型，内置 GIF 动图嗅探剥离与张数上限保护。
@@ -204,7 +205,7 @@ Mutter-Bot/
 | Windows x64 | `mutter-bot-vYYMMDD-win-x64-self-contained.zip` | `mutter-bot-vYYMMDD-win-x64-framework-dependent.zip` |
 | Linux x64 | `mutter-bot-vYYMMDD-linux-x64-self-contained.tar.gz` | `mutter-bot-vYYMMDD-linux-x64-framework-dependent.tar.gz` |
 
-- **self-contained**：内置 .NET 10 LTS 运行时，解压即用；**framework-dependent**：体积更小，需预装 [ASP.NET Core Runtime 10.0.15 或更新补丁](https://dotnet.microsoft.com/download/dotnet/10.0)。
+- **self-contained**：内置 .NET 10 LTS 运行时，解压即用；**framework-dependent**：体积更小，需预装 [ASP.NET Core Runtime 10.0.16 或更新补丁](https://dotnet.microsoft.com/download/dotnet/10.0)。
 - **Windows**：解压后编辑同目录的 `appsettings.json`（填入 `Mutter:AppId`、`Mutter:ClientSecret` 与面板口令），运行 `mutter-bot.exe` 进入 TUI；后台运行用 `mutter-bot.exe --headless`。
 - **Linux**：解压后进入目录执行 `sudo ./install.sh .`（压缩包已内置 `install.sh` 与 systemd 模板），首次安装后编辑 `/opt/mutter-bot/appsettings.json` 并执行 `sudo systemctl restart mutter-bot`。
 - Linux 自包含包仍依赖系统 ICU，精简发行版请先安装 `libicu`。
@@ -362,7 +363,7 @@ sudo ./deploy/install.sh ./publish
 
 > `dotnet publish` 会优先使用本地 `appsettings.json`；本地没有该文件时自动用 `appsettings.example.json` 生成占位配置。从源码发布前请确认本地文件是占位符，否则真实凭据会进入发布目录；部署后再到服务器上填写真实值。
 > 安装脚本会排除发布目录中的 `appsettings.Production.json` / `appsettings.Development.json` 等环境覆盖文件，并备份保留服务器上已有的全部 `appsettings*.json`，不会用开发机配置覆盖线上配置；面板口令请在服务器的 `appsettings.json` 中设置。
-> 使用 `--self-contained false` 发布时，服务器需预先安装 **ASP.NET Core Runtime 10.0.15 或更新补丁**（不需要 SDK）。
+> 使用 `--self-contained false` 发布时，服务器需预先安装 **ASP.NET Core Runtime 10.0.16 或更新补丁**（不需要 SDK）。
 > 首次部署后编辑 `/opt/mutter-bot/appsettings.json` 填入真实的 `Mutter:AppId`、`Mutter:ClientSecret` 与面板口令，再执行 `sudo systemctl restart mutter-bot`。首次改密所需的初始化码位于 `/opt/mutter-bot/logs/panel-bootstrap.token`（30 分钟有效，改密后失效）。
 
 部署脚本会自动：
