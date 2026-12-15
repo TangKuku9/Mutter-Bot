@@ -246,12 +246,12 @@ public class ProactiveController : ControllerBase
             ?? (p.ModelEvidence || !ProactiveOutcomes.IsBeforeAi(p.Outcome))).Sum(p => p.Count);
 
         var participating = await _db.GroupConfigs.AsNoTracking()
-            .Where(g => g.AiProactiveEnabled && g.IsEnabled)
+            .Where(g => g.AiProactiveEnabled && g.IsEnabled && (g.PausedUntilUtc == null || g.PausedUntilUtc <= DateTime.UtcNow))
             .Select(g => g.GroupId)
             .ToListAsync(ct);
         // 群级有效参数随群取：待评估列表与配额展示都用生效值，不再与全局值混用。
         var overridesByGroup = await _db.GroupConfigs.AsNoTracking()
-            .Where(g => g.AiProactiveEnabled && g.IsEnabled)
+            .Where(g => g.AiProactiveEnabled && g.IsEnabled && (g.PausedUntilUtc == null || g.PausedUntilUtc <= DateTime.UtcNow))
             .Select(g => new { g.GroupId, g.ProactiveOverridesJson, g.MemoryInjectionEnabled })
             .ToDictionaryAsync(g => g.GroupId, g => new { g.ProactiveOverridesJson, g.MemoryInjectionEnabled }, ct);
 

@@ -5,7 +5,7 @@ const labels = {
   sent: '发送成功', pending: '等待回执', failed: '处理失败', unknown: '发送结果未确认',
   skipped: '已跳过', expired: '排队超时', timeout: '处理超时', cancelled: '已取消', success: '请求成功',
   http_error: '服务商拒绝请求', network_error: '连接服务商失败', invalid_response: '返回格式异常',
-  skipped_ai_declined: '决定不发言', skipped_disabled: '已关闭', skipped_quiet: '处于免打扰时段',
+  skipped_ai_declined: '决定不发言', skipped_stale: '话题已过期', skipped_disabled: '已关闭', skipped_quiet: '处于免打扰时段',
   skipped_cooldown: '仍在冷却', skipped_group_cap: '达到本群日限', skipped_global_cap: '达到全局日限',
   failed_ai_call: '模型调用失败', skipped_ai_unparsable: '判定格式异常', skipped_ai_truncated: '判定输出被截断',
   skipped_ai_unavailable: 'AI 尚未配置', skipped_ai_busy: '模型调用繁忙', skipped_after_search: '检索后决定不发言',

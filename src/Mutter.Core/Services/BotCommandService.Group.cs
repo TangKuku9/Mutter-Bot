@@ -28,7 +28,7 @@ public sealed partial class BotCommandService
         return Note(text) with { MentionAll = true };
     }
 
-    private static async Task<CommandReply> GroupStatusAsync(Invocation request, CancellationToken ct)
+    private async Task<CommandReply> GroupStatusAsync(Invocation request, CancellationToken ct)
     {
         var group = await GetGroupAsync(request, ct);
         var globalAi = await request.Config.GetAiConfigAsync(ct) ?? new AiConfig();
@@ -112,6 +112,26 @@ public sealed partial class BotCommandService
         return ProactiveStatus(group, global);
     }
 
+    private Task<CommandReply> PauseAsync(Invocation request, CancellationToken ct)
+    {
+        var text = request.Arguments.Trim().ToLowerInvariant();
+        var unit = text.LastOrDefault() switch { 'm' => 1, 'h' => 60, 'd' => 1440, _ => 0 };
+        if (unit == 0 || !int.TryParse(text[..^1], NumberStyles.None, CultureInfo.InvariantCulture, out var n)
+            || n < 1 || n > 10080 / unit)
+            return Task.FromResult(Note("用法 /proactive pause 30m、2h 或 1d，范围为 1 分钟至 7 天。"));
+        return SetPauseAsync(request, _clock.GetUtcNow().UtcDateTime.AddMinutes(n * unit), ct);
+    }
+
+    private Task<CommandReply> ResumeAsync(Invocation request, CancellationToken ct) =>
+        SetPauseAsync(request, null, ct);
+
+    private async Task<CommandReply> SetPauseAsync(Invocation request, DateTime? until, CancellationToken ct)
+    {
+        var group = await request.Config.UpdateGroupConfigAsync(request.GroupId, g => g.PausedUntilUtc = until, ct);
+        request.Services.GetService<Proactive.ProactiveObserveService>()?.Discard(request.GroupId);
+        return ProactiveStatus(group, await request.Config.GetProactiveConfigAsync(ct));
+    }
+
     private async Task<CommandReply> SetQuietHoursAsync(Invocation request, CancellationToken ct)
     {
         if (Split(request.Arguments, 3) is not [var start, var end]
@@ -133,16 +153,19 @@ public sealed partial class BotCommandService
     {
         var effective = global.WithOverrides(group.ProactiveOverrides);
         var quiet = effective.IsQuietNow(_clock.GetUtcNow().UtcDateTime);
+        var status = group.PausedUntilUtc is { } until && until > _clock.GetUtcNow().UtcDateTime
+            ? $"暂停至北京时间 {until.AddHours(8):MM-dd HH:mm:ss}"
+            : quiet && ProactiveEnabled(group, effective) ? "静默中" : OnOff(ProactiveEnabled(group, effective));
         return List("本群择机发言",
             $"全局开关 · {OnOff(global.Enabled)}",
             $"本群开关 · {OnOff(group.AiProactiveEnabled)}",
-            $"当前状态 · {(quiet && ProactiveEnabled(group, effective) ? "静默中" : OnOff(ProactiveEnabled(group, effective)))}",
+            $"当前状态 · {status}",
             $"静默时段 · {QuietHours(effective)}",
             $"冷却 · {effective.CooldownMinutes} 分钟");
     }
 
-    private static bool ProactiveEnabled(GroupConfig group, ProactiveChatConfig config) =>
-        group.IsEnabled && group.AiProactiveEnabled && config.Enabled;
+    private bool ProactiveEnabled(GroupConfig group, ProactiveChatConfig config) =>
+        group.IsEnabled && group.AiProactiveEnabled && config.Enabled && !(group.PausedUntilUtc > _clock.GetUtcNow().UtcDateTime);
 
     private static string QuietHours(ProactiveChatConfig config)
     {
@@ -162,10 +185,10 @@ public sealed partial class BotCommandService
 
     private static string GroupMode(int mode) => mode == 2 ? "围观记录普通群消息" : "仅记录 @ 机器人的消息";
 
-    private static async Task<CommandReply> MemoryStatusAsync(Invocation request, CancellationToken ct) =>
+    private async Task<CommandReply> MemoryStatusAsync(Invocation request, CancellationToken ct) =>
         await MemoryStatusAsync(request, await GetGroupAsync(request, ct), ct);
 
-    private static async Task<CommandReply> MemoryStatusAsync(Invocation request, GroupConfig group, CancellationToken ct)
+    private async Task<CommandReply> MemoryStatusAsync(Invocation request, GroupConfig group, CancellationToken ct)
     {
         var globalAi = await request.Config.GetAiConfigAsync(ct) ?? new AiConfig();
         var proactive = (await request.Config.GetProactiveConfigAsync(ct)).WithOverrides(group.ProactiveOverrides);
@@ -177,7 +200,7 @@ public sealed partial class BotCommandService
 
     private static bool MemoryAllowed(GroupConfig group) => group.MemoryInjectionEnabled != false;
 
-    private static async Task<CommandReply> SetMemoryUseAsync(Invocation request, CancellationToken ct)
+    private async Task<CommandReply> SetMemoryUseAsync(Invocation request, CancellationToken ct)
     {
         if (!TryReadSwitch(request.Arguments, out var enabled)) return Usage(request);
         var group = await request.Config.UpdateGroupConfigAsync(request.GroupId, config => config.MemoryInjectionEnabled = enabled, ct);

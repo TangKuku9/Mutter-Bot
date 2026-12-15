@@ -60,7 +60,7 @@ public sealed class ProactiveWorkflow
         using var scope = _scopeFactory.CreateScope();
         var group = await scope.ServiceProvider.GetRequiredService<IConfigRepository>()
             .GetGroupConfigAsync(window.GroupId, ct);
-        if (!config.Enabled || group is not { IsEnabled: true, AiProactiveEnabled: true })
+        if (!config.Enabled || group is not { IsEnabled: true, AiProactiveEnabled: true } || group.PausedUntilUtc > _clock.GetUtcNow().UtcDateTime)
         {
             await WriteLogAsync(window, new LogNote(ProactiveOutcomes.SkippedDisabled), ct);
             return;
@@ -278,6 +278,12 @@ public sealed class ProactiveWorkflow
             ? (int?)stickerId : null;
         var onlineQuery = data.StickerQuery is { ValueKind: JsonValueKind.String } query ? query.GetString() : null;
         var sticker = searchUsed ? null : GroupStickerReplies.Select(stickerChoices, localId, onlineQuery);
+        if (ProactiveObserveService.IsStale(window.LastMessageUtcAt, _clock.GetUtcNow().UtcDateTime, config))
+        {
+            await WriteLogAsync(window, new LogNote(ProactiveOutcomes.SkippedStale, data,
+                Detail: "话题已过期", Usage: outcome), ct, recordWindow, aiEvaluated: true);
+            return;
+        }
         _queue.BeginProactiveDelivery(window.GroupId, ct);
         var result = await _speaker.SpeakAsync(window, line, config, deliveryDeadline.Token, usage, sticker);
         if (result.Outcome is ProactiveOutcomes.SentPassive or ProactiveOutcomes.SentActive)

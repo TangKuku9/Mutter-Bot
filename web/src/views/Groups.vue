@@ -30,7 +30,10 @@
         </el-table-column>
         <el-table-column label="AI 择机" width="90">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.config?.aiProactiveEnabled ? 'success' : 'info'">
+            <el-tooltip v-if="row.pausedUntilUtc && Date.parse(row.pausedUntilUtc) > Date.now()" :content="'暂停至 ' + fmt(row.pausedUntilUtc)">
+              <el-tag size="small" type="warning">暂停中</el-tag>
+            </el-tooltip>
+            <el-tag v-else size="small" :type="row.config?.aiProactiveEnabled ? 'success' : 'info'">
               {{ row.config?.aiProactiveEnabled ? '参与' : '不参与' }}
             </el-tag>
           </template>

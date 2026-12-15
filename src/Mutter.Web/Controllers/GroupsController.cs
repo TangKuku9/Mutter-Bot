@@ -36,6 +36,8 @@ public class GroupsController : ControllerBase
             return new
             {
                 g.GroupOpenId,
+                PausedUntilUtc = cfg?.PausedUntilUtc is { } until && until > _clock.GetUtcNow().UtcDateTime
+                    ? DateTime.SpecifyKind(until, DateTimeKind.Utc) : (DateTime?)null,
                 g.Name,
                 QqName = states.GetValueOrDefault(g.GroupOpenId)?.Name,
                 QqScope = states.GetValueOrDefault(g.GroupOpenId)?.ScopeText,

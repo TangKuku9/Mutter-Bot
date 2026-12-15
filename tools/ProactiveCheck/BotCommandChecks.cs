@@ -41,6 +41,9 @@ internal static partial class RuntimeChecks
             ("invalid-mode", "/group mode all", "admin"),
             ("mode", "/group mode observe", "admin"),
             ("proactive", "/proactive off", "owner"),
+            ("pause-denied", "/proactive pause 1h", "member"),
+            ("pause", "/proactive pause 2h", "admin"),
+            ("resume", "/proactive resume", "owner"),
             ("quiet", "/proactive quiet 23 8", "admin"),
             ("character", "/char set catgirl", "admin"),
             ("current", "/char current", "member"),
@@ -77,6 +80,9 @@ internal static partial class RuntimeChecks
             && replies["private-room"].Content.Contains("当前聊天场景")
             && replies["invalid-mode"].Content.Contains("用法") && env.Http.Requests.Count == 0,
             "recognized commands give deterministic usage, scope or permission feedback without invoking AI");
+        Require(replies["pause-denied"].Content.Contains("群主或群管理员")
+            && replies["pause"].Content.Contains("暂停至北京时间") && !replies["resume"].Content.Contains("暂停至北京时间"),
+            "temporary pause requires group admin, resumes without enabling a disabled group");
         Require(replies["current"].Content.Contains("catgirl") && replies["current"].Content.Contains("本群设置"),
             "persona status reports the effective persona and origin");
         var group = await verification.ServiceProvider.GetRequiredService<IConfigRepository>().GetGroupConfigAsync("GROUP");

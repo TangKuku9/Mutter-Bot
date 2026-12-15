@@ -71,6 +71,12 @@ public sealed class ProactiveObserveService
                 ClearWindow(state);
                 return false;
             }
+            // 冷却/上游降级期间，老消息不能把新话题提前带入评估。
+            if (state.Buffer.RemoveAll(m => IsStale(m.UtcAt, utcNow, config)) > 0)
+            {
+                state.FirstBufferedAtUtc = state.Buffer.Count == 0 ? DateTime.MinValue : state.Buffer[0].UtcAt;
+                if (state.Buffer.Count == 0) return false;
+            }
             // 首条消息攒够一个窗口时长
             if (utcNow - state.FirstBufferedAtUtc < TimeSpan.FromSeconds(config.WindowSeconds)) return false;
             // 两次评估至少隔一个窗口，防止消息不断流时评估连着打
@@ -79,6 +85,15 @@ public sealed class ProactiveObserveService
             return true;
         }
     }
+
+    public void Discard(string groupId)
+    {
+        lock (_gate)
+            if (_states.TryGetValue(groupId, out var state)) ClearWindow(state);
+    }
+
+    public static bool IsStale(DateTime at, DateTime now, ProactiveChatConfig config) =>
+        now - at > TimeSpan.FromSeconds(Math.Max(300, 2 * config.WindowSeconds));
 
     private static void ClearWindow(GroupState state)
     {

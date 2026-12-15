@@ -35,7 +35,7 @@ public sealed class ReplyDispatcher(
             var configs = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
             limits = await configs.GetProactiveConfigAsync(ct);
             var group = await configs.GetGroupConfigAsync(reply.GroupId!, ct);
-            if (!limits.Enabled || group is not { IsEnabled: true, AiProactiveEnabled: true })
+            if (!limits.Enabled || group is not { IsEnabled: true, AiProactiveEnabled: true } || group.PausedUntilUtc > clock.GetUtcNow().UtcDateTime)
                 return new DeliveryResult(DeliveryStates.Skipped, Detail: ProactiveOutcomes.SkippedDisabled);
             limits = limits.WithOverrides(group.ProactiveOverrides);
             if (limits.IsQuietNow(clock.GetUtcNow().UtcDateTime))

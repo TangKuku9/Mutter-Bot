@@ -57,6 +57,8 @@ public sealed partial class BotCommandService
             new("/proactive status", null, "查看择机发言开关和静默时段", ChatScope.Group, false, ProactiveStatusAsync),
             new("/proactive on", null, "允许本群择机发言", ChatScope.Group, true, (request, ct) => ToggleProactiveAsync(request, true, ct)),
             new("/proactive off", null, "关闭本群择机发言", ChatScope.Group, true, (request, ct) => ToggleProactiveAsync(request, false, ct)),
+            new("/proactive pause", "<时长，如 30m 或 2h>", "临时暂停本群择机发言", ChatScope.Group, true, PauseAsync),
+            new("/proactive resume", null, "提前结束本群临时暂停", ChatScope.Group, true, ResumeAsync),
             new("/proactive quiet", "<起始小时> <结束小时>", "设置北京时间静默时段", ChatScope.Group, true, SetQuietHoursAsync),
             new("/group mode", "<at/observe>", "切换本群普通消息的记录模式", ChatScope.Group, true, SetGroupModeAsync),
             new("/memory status", null, "查看本群记忆使用状态", ChatScope.Group, false, MemoryStatusAsync),

@@ -123,6 +123,7 @@ const outcomeMap = {
   skipped_ai_truncated: ['AI 输出被截断', 'warning'],
   skipped_ai_unparsable: ['AI 输出无法解析', 'warning'],
   skipped_ai_busy: ['评估忙', 'info'],
+  skipped_stale: ['话题已过期', 'info'],
   skipped_disabled: ['已关闭', 'info'],
   failed_rejected: ['被接收方拒收', 'danger'],
   failed_rate_limited: ['触顶频控', 'danger'],

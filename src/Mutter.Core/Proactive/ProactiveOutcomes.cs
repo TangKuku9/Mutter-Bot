@@ -22,6 +22,7 @@ public static class ProactiveOutcomes
     public const string SkippedAiTruncated = "skipped_ai_truncated";
     public const string SkippedAiUnparsable = "skipped_ai_unparsable";
     public const string SkippedAiBusy = "skipped_ai_busy";
+    public const string SkippedStale = "skipped_stale";
     public const string SkippedDisabled = "skipped_disabled";
     public const string SkippedDuplicate = "skipped_duplicate";
     /// <summary>发送前被取消（停机或投递期限到达），平台尚未收到请求。</summary>
@@ -39,7 +40,7 @@ public static class ProactiveOutcomes
         SentPassive, SentActive,
         SkippedQuietHours, SkippedCooldown, SkippedGroupCap, SkippedGlobalCap,
         SkippedAiDeclined, SkippedAfterSearch, SkippedAiUnavailable, SkippedAiTruncated,
-        SkippedAiUnparsable, SkippedAiBusy, SkippedDisabled, SkippedDuplicate, SkippedCancelled,
+        SkippedAiUnparsable, SkippedAiBusy, SkippedStale, SkippedDisabled, SkippedDuplicate, SkippedCancelled,
         FailedAiCall, FailedReceiverRejected, FailedRateLimited, FailedNoChannel, FailedApiError,
         DeliveryUnknown
     };
@@ -51,7 +52,7 @@ public static class ProactiveOutcomes
     /// </summary>
     private static readonly HashSet<string> BeforeAi = new(StringComparer.Ordinal)
     {
-        SkippedDisabled, SkippedQuietHours, SkippedCooldown, SkippedGroupCap, SkippedGlobalCap,
+        SkippedStale, SkippedDisabled, SkippedQuietHours, SkippedCooldown, SkippedGroupCap, SkippedGlobalCap,
         SkippedAiUnavailable, SkippedAiBusy
     };
 

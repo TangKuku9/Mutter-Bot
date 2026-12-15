@@ -60,7 +60,8 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
         var memoryAllowed = group?.MemoryInjectionEnabled != false;
         var effective = global.WithOverrides(overrides);
         // EffectiveConfig 反映最终生效状态：总开关 + 群响应开关 + 参与择机开关的 AND。
-        effective.Enabled = effective.Enabled && isEnabled && (group?.AiProactiveEnabled ?? false);
+        effective.Enabled = effective.Enabled && isEnabled && (group?.AiProactiveEnabled ?? false)
+            && !(group?.PausedUntilUtc > _clock.GetUtcNow().UtcDateTime);
         effective.MemoryInjectionEnabled = effective.MemoryInjectionEnabled && memoryAllowed;
         return Ok(new
         {

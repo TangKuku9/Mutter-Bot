@@ -1167,6 +1167,14 @@ var runtimeHits = new[]
 Check(new[] { "今天好累", "我最近睡得很差", "你怎么还没睡呢？" }.All(text =>
     !WebSearchTrigger.ShouldSearch(text, false, WebSearchTrigger.Mode.Auto)), "闲聊时间词和问号不触发外搜");
 Check(WebSearchTrigger.ExtractQuery("https://example.org/docs") == "https://example.org/docs", "保留网址协议");
+var coldClock = new ExternalSearchTestClock();
+var cold = new ProactiveObserveService(coldClock);
+cold.MarkSent("group", coldClock.GetUtcNow().UtcDateTime);
+coldClock.Advance(TimeSpan.FromMinutes(1));
+cold.Observe("group", "群友", "一起吃午饭？", "old");
+coldClock.Advance(TimeSpan.FromMinutes(44));
+Check(!cold.IsDue("group", new ProactiveChatConfig(), coldClock.GetUtcNow().UtcDateTime)
+    && cold.PendingWindows().Count == 0, "冷却后不补评旧话题");
 var imageBudget = new ExternalSearchCaptureExecutor((req, _) => new AiChatResponse
     { Content = "图片描述：老建筑\n检索词：老建筑修复" });
 var lots = new FakeSearchProvider("searxng", _ => Task.FromResult(new WebSearchOutcome

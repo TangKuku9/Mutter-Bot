@@ -66,11 +66,11 @@ public sealed class ProactiveChatHostedService(
         var groupIds = pending.Select(p => p.GroupId).ToArray();
         var groups = await scope.ServiceProvider.GetRequiredService<AppDbContext>().GroupConfigs.AsNoTracking()
             .Where(g => groupIds.Contains(g.GroupId))
-            .Select(g => new { g.GroupId, g.IsEnabled, g.AiProactiveEnabled, g.ProactiveOverridesJson })
+            .Select(g => new { g.GroupId, g.IsEnabled, g.AiProactiveEnabled, g.PausedUntilUtc, g.ProactiveOverridesJson })
             .ToDictionaryAsync(g => g.GroupId, ct);
         foreach (var (group, _) in pending)
         {
-            if (!groups.TryGetValue(group, out var settings) || !settings.IsEnabled || !settings.AiProactiveEnabled)
+            if (!groups.TryGetValue(group, out var settings) || !settings.IsEnabled || !settings.AiProactiveEnabled || settings.PausedUntilUtc > clock.GetUtcNow().UtcDateTime)
             {
                 observe.Take(group, 1); // 停用的群丢弃旧窗口，重新参与时从新消息开始。
                 continue;
@@ -98,7 +98,7 @@ public sealed class ProactiveChatHostedService(
                             var latestGlobal = await latestConfigs.GetProactiveConfigAsync(token);
                             var latestGroup = await latestConfigs.GetGroupConfigAsync(group, token);
                             if (!latestGlobal.Enabled) return;
-                            if (latestGroup is not { IsEnabled: true, AiProactiveEnabled: true })
+                            if (latestGroup is not { IsEnabled: true, AiProactiveEnabled: true } || latestGroup.PausedUntilUtc > clock.GetUtcNow().UtcDateTime)
                             {
                                 observe.Take(group, 1);
                                 return;

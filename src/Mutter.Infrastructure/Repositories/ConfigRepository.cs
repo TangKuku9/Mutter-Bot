@@ -93,6 +93,7 @@ public class ConfigRepository : IConfigRepository
         TriggerMode = entity.TriggerMode,
         CustomSystemPrompt = entity.CustomSystemPrompt,
         CustomTemperature = entity.CustomTemperature,
+        PausedUntilUtc = entity.PausedUntilUtc,
         AiProactiveEnabled = entity.AiProactiveEnabled,
         AutoCollectStickers = entity.AutoCollectStickers,
         UseStickersInReplies = entity.UseStickersInReplies,
@@ -232,6 +233,7 @@ public class ConfigRepository : IConfigRepository
             entity.MemoryInjectionEnabled = config.MemoryInjectionEnabled;
         }
 
+        entity.PausedUntilUtc = config.PausedUntilUtc;
         await _dbContext.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return config;
@@ -263,6 +265,7 @@ public class ConfigRepository : IConfigRepository
                 TriggerMode = e.TriggerMode,
                 CustomSystemPrompt = e.CustomSystemPrompt,
                 CustomTemperature = e.CustomTemperature,
+                PausedUntilUtc = e.PausedUntilUtc,
                 AiProactiveEnabled = e.AiProactiveEnabled,
                 AutoCollectStickers = e.AutoCollectStickers,
                 UseStickersInReplies = e.UseStickersInReplies,

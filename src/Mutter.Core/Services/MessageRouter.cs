@@ -8,11 +8,13 @@ public class MessageRouter
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<MessageRouter> _logger;
+    private readonly TimeProvider _clock;
 
-    public MessageRouter(IServiceScopeFactory scopeFactory, ILogger<MessageRouter> logger)
+    public MessageRouter(IServiceScopeFactory scopeFactory, ILogger<MessageRouter> logger, TimeProvider? clock = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -59,7 +61,7 @@ public class MessageRouter
         // 非 @ 消息只有两种归宿：围观档落库，以及被择机窗口采集。要不要说话由 AI 判时机，
         // 不再有“命中关键词就接话”这种无判断的旁路（它曾与择机共用同一被动槽位造成二次回复）。
         var global = await configRepo.GetProactiveConfigAsync(ct);
-        var shouldObserve = global.Enabled && config.AiProactiveEnabled;
+        var shouldObserve = global.Enabled && config.AiProactiveEnabled && !(config.PausedUntilUtc > _clock.GetUtcNow().UtcDateTime);
 
         return new GroupRoute(config.TriggerMode == 2, shouldObserve, null, config.AutoCollectStickers);
     }
