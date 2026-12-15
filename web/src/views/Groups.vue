@@ -218,7 +218,8 @@ const characterLabel = (name) => {
 }
 const quotaTarget = (row) => {
   if (row.scope !== 'group') return row.key
-  return groups.value.find((g) => g.groupOpenId === row.key)?.name || row.key
+  const group = groups.value.find(g => g.groupOpenId === row.key)
+  return group?.name || group?.qqName || row.key
 }
 
 const HELP_ORDER = [

@@ -117,3 +117,11 @@ test('回复设置保存失败后保留编辑，取消后重新读取', async ({
   await expect(streaming).toBeChecked()
   expect(writes).toHaveLength(0)
 })
+
+test('没有备注时按 QQ 群名查找', async ({ page }) => {
+  await fixture(page)
+  await page.route('**/api/groups', r => r.fulfill({ json: [{ groupOpenId: 'G1', qqName: '测试群名' }] }))
+  await page.goto('/#/chat')
+  await page.getByPlaceholder('查找群聊').fill('测试群名')
+  await expect(page.locator('.group-button').filter({ hasText: '测试群名' })).toHaveCount(1)
+})

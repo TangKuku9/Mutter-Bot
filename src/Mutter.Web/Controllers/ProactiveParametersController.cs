@@ -48,7 +48,7 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
     public async Task<IActionResult> GetGroup(string groupId, CancellationToken ct)
     {
         var id = groupId.Trim();
-        var known = await db.KnownGroups.AsNoTracking().SingleOrDefaultAsync(g => g.GroupOpenId == id, ct);
+        var known = await db.DisplayGroups.SingleOrDefaultAsync(g => g.GroupOpenId == id, ct);
         var group = await configs.GetGroupConfigAsync(id, ct);
         if (known is null && group is null) return NotFound(new { error = "未找到这个群，请刷新群列表" });
         var global = await configs.GetProactiveConfigAsync(ct);

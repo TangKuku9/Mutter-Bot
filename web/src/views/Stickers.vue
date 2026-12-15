@@ -4,7 +4,7 @@
       <el-select :model-value="groupId" filterable placeholder="选择群聊" aria-label="选择表情图库的群"
         :disabled="saving" @change="chooseGroup">
         <el-option v-for="group in groups" :key="group.groupOpenId" :value="group.groupOpenId"
-          :label="group.name || group.groupOpenId" />
+          :label="group.name || group.qqName || group.groupOpenId" />
       </el-select>
       <el-button :loading="loading" :disabled="saving" @click="refresh">刷新</el-button>
     </div>
@@ -154,7 +154,7 @@
         <el-form-item label="目标群">
           <el-select v-model="copyTargetId" filterable placeholder="选择目标群" aria-label="目标群" class="copy-target">
             <el-option v-for="group in copyTargets" :key="group.groupOpenId" :value="group.groupOpenId"
-              :label="group.name || group.groupOpenId" />
+              :label="group.name || group.qqName || group.groupOpenId" />
           </el-select>
         </el-form-item>
         <div class="copy-toolbar">
@@ -339,7 +339,7 @@ async function copySelected() {
   copying.value = true
   try {
     const { data } = await api.post(endpoint.value + '/copy', { targetGroupId: target.groupOpenId, hashes: copyHashes.value })
-    const name = target.name || target.groupOpenId
+    const name = target.name || target.qqName || target.groupOpenId
     const skipped = data.alreadyInTarget ? `，跳过 ${data.alreadyInTarget} 张重复图片` : ''
     ElMessage.success(data.copied ? `已复制 ${data.copied} 张表情到「${name}」${skipped}` : `「${name}」已收藏所选表情`)
     copyOpen.value = false

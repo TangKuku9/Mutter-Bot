@@ -14,6 +14,12 @@ public class AppDbContext : DbContext
     {
         _logger = logger;
     }
+    public IQueryable<KnownGroupEntity> DisplayGroups =>
+        from g in KnownGroups.AsNoTracking()
+        join qq in QqGroups on g.GroupOpenId equals qq.Id into states
+        from state in states.DefaultIfEmpty()
+        select new KnownGroupEntity { GroupOpenId = g.GroupOpenId, Name = g.Name ?? state.Name, AddedAt = g.AddedAt };
+
     public DbSet<QqGroupState> QqGroups => Set<QqGroupState>();
     public DbSet<QqFeedback> QqFeedbacks => Set<QqFeedback>();
     public DbSet<QqProfile> QqProfiles => Set<QqProfile>();

@@ -88,10 +88,12 @@ public sealed class AiUsageQueries(AppDbContext db)
         return await (from row in totals
             join name in db.KnownGroups on row.GroupId equals name.GroupOpenId into names
             from name in names.DefaultIfEmpty()
+            join qq in db.QqGroups on row.GroupId equals qq.Id into synced
+            from qq in synced.DefaultIfEmpty()
             orderby row.Tokens descending, row.GroupId
             select new GroupTokenStats
             {
-                GroupId = row.GroupId!, GroupName = name == null ? "" : name.Name ?? "",
+                GroupId = row.GroupId!, GroupName = name.Name ?? qq.Name ?? "",
                 TotalTokens = row.Tokens, CallCount = row.Calls, LegacyCount = row.Legacy
             }).Take(top).ToListAsync(ct);
     }

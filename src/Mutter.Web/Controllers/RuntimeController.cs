@@ -18,7 +18,7 @@ public sealed class RuntimeController(IConversationWorkQueue queue, AppDbContext
         var calls = await db.AiCallRecords.AsNoTracking().OrderByDescending(c => c.StartedAt)
             .ThenByDescending(c => c.Id).Take(100).ToListAsync(ct);
         var successful = calls.Where(c => c.State == "success").Select(c => c.ElapsedMs).Order().ToArray();
-        var names = await db.KnownGroups.AsNoTracking().ToDictionaryAsync(g => g.GroupOpenId, g => g.Name, ct);
+        var names = await db.DisplayGroups.ToDictionaryAsync(g => g.GroupOpenId, g => g.Name, ct);
         var snapshot = queue.Snapshot();
         // 列表只需要状态摘要；步骤只随 /operations/{id} 返回，避免每 5 秒轮询重复搬运过程明细。
         var queueView = snapshot with

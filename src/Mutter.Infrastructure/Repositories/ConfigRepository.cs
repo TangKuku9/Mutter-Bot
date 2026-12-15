@@ -462,7 +462,7 @@ public class ConfigRepository : IConfigRepository
 
     public async Task<List<GroupInfo>> GetKnownGroupsAsync(CancellationToken ct = default)
     {
-        return await _dbContext.KnownGroups
+        return await _dbContext.DisplayGroups
             .Select(e => new GroupInfo
             {
                 GroupId = e.GroupOpenId,

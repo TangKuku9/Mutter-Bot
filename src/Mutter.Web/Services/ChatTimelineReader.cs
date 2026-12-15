@@ -191,7 +191,7 @@ public sealed class ChatTimelineReader(AppDbContext db)
             .Where(id => id is not null).Distinct().ToArray();
         var names = groupIds.Length == 0
             ? new Dictionary<string, string?>()
-            : await db.KnownGroups.AsNoTracking().Where(g => groupIds.Contains(g.GroupOpenId))
+            : await db.DisplayGroups.Where(g => groupIds.Contains(g.GroupOpenId))
                 .ToDictionaryAsync(g => g.GroupOpenId, g => g.Name, ct);
         var proactiveIds = rows.Values.Where(m => m.IsBotMessage && m.IsProactive).Select(m => m.Id).ToArray();
         var links = proactiveIds.Length == 0
@@ -249,7 +249,7 @@ public sealed class ChatTimelineReader(AppDbContext db)
     {
         var log = await db.ProactiveChatLogs.AsNoTracking().SingleOrDefaultAsync(l => l.Id == id, ct);
         if (log is null) return null;
-        var name = await db.KnownGroups.AsNoTracking().Where(g => g.GroupOpenId == log.GroupId).Select(g => g.Name).FirstOrDefaultAsync(ct);
+        var name = await db.DisplayGroups.Where(g => g.GroupOpenId == log.GroupId).Select(g => g.Name).FirstOrDefaultAsync(ct);
         // v1 的异常兜底也会写入默认 0，不能视为完整诊断。v2 起明确保存已知诊断值；
         // 旧留痕仍保留可确认的正数/true，不把缺失信息伪装成“未使用”。
         var known = log.DetailVersion >= ProactiveChatLogEntity.DiagnosticsVersion;

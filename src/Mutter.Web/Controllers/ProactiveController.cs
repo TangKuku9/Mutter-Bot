@@ -191,7 +191,7 @@ public class ProactiveController : ControllerBase
             .Take(pageSize)
             .ToListAsync(ct);
 
-        var names = await _db.KnownGroups.AsNoTracking()
+        var names = await _db.DisplayGroups
             .ToDictionaryAsync(g => g.GroupOpenId, g => g.Name, ct);
 
         var items = rows.Select(l => new
@@ -260,7 +260,7 @@ public class ProactiveController : ControllerBase
         var memoryInjectionsToday = await _db.ProactiveChatLogs.AsNoTracking()
             .CountAsync(l => l.EvaluatedAt >= todayUtcStart && l.MemoryCount > 0, ct);
 
-        var groupNames = await _db.KnownGroups.AsNoTracking()
+        var groupNames = await _db.DisplayGroups
             .ToDictionaryAsync(g => g.GroupOpenId, g => g.Name, ct);
 
         var quotas = new List<object>();

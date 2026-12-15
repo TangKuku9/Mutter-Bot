@@ -64,7 +64,7 @@ const platformLabel = computed(() => {
   return saved.value.platformState === 'Ok' ? 'QQ 已确认可用' : '等待 QQ 首次确认'
 })
 const options = computed(() => {
-  const choices = new Map(props.groups.map(group => [group.groupOpenId, group.name || group.groupOpenId]))
+  const choices = new Map(props.groups.map(group => [group.groupOpenId, group.name || group.qqName || group.groupOpenId]))
   for (const id of draft.value?.groupIds ?? []) if (!choices.has(id)) choices.set(id, id)
   return Array.from(choices, ([id, name]) => ({ id, name }))
 })

@@ -15,7 +15,7 @@
         <el-select id="proactive-scope" v-model="scope" filterable :disabled="savingGroup || savingGlobal" :loading="groupsLoading" aria-label="配置范围">
           <el-option value="" label="全局默认 · 所有群的基础参数" />
           <el-option-group label="群级设置"><el-option v-for="group in groups" :key="group.groupOpenId" :value="group.groupOpenId"
-            :label="`${group.name || group.groupOpenId}${groupHasDraft(group.groupOpenId) ? ' · 有草稿' : ''}`" /></el-option-group>
+            :label="`${group.name || group.qqName || group.groupOpenId}${groupHasDraft(group.groupOpenId) ? ' · 有草稿' : ''}`" /></el-option-group>
         </el-select>
       </div>
       <div class="scope-state">
@@ -122,7 +122,11 @@ watch(scope, () => loadSelectedGroup(), { flush: 'sync' })
 const dialogStyle = { maxWidth: 'calc(100vw - 32px)' }
 const isGlobal = computed(() => !scope.value)
 const selectedGroup = computed(() => groupStates[scope.value])
-const scopeName = computed(() => isGlobal.value ? '全局默认' : groups.value.find(g => g.groupOpenId === scope.value)?.name || scope.value)
+const scopeName = computed(() => {
+  if (isGlobal.value) return '全局默认'
+  const group = groups.value.find(g => g.groupOpenId === scope.value)
+  return group?.name || group?.qqName || scope.value
+})
 const effective = computed(() => isGlobal.value ? props.globalConfig : effectiveParameters(props.savedGlobal || defaultProactiveConfig(), selectedGroup.value?.draft.overrides))
 const ready = computed(() => !!props.savedGlobal && (isGlobal.value || (!!selectedGroup.value && !groupError.value)))
 const busy = computed(() => props.savingGlobal || props.refreshing || savingGroup.value || groupLoading.value)
