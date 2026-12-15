@@ -200,7 +200,7 @@ const form = ref(null)
 const editingId = ref('')
 const memoryUnavailable = ref(false)
 const memoryLoading = ref(false)
-const memoryUpdatedAt = ref(null)
+const memoryUpdatedAt = ref(null), memoryVersion = ref(null)
 const clearingMemory = ref(false)
 const originalForm = ref(null)
 const groupDirty = computed(() => dialog.value && originalForm.value != null && JSON.stringify(form.value) !== JSON.stringify(originalForm.value))
@@ -330,6 +330,7 @@ const edit = async (row) => {
   memoryUnavailable.value = false
   memoryUpdatedAt.value = null
   form.value = {
+    revision: row.revision,
     name: row.name ?? '',
     isEnabled: row.config?.isEnabled ?? true,
     groupMemory: '',
@@ -348,6 +349,7 @@ const edit = async (row) => {
   try {
     const { data } = await api.get(`/proactive/groups/${encodeURIComponent(id)}/memory`)
     if (editingId.value !== id) return
+    memoryVersion.value = data.version
     form.value.groupMemory = data.summary ?? ''
     originalForm.value.groupMemory = form.value.groupMemory
     // 空摘要回的是 DateTime.MinValue，显示成"上次更新 0001 年"没有意义
@@ -367,6 +369,7 @@ const clearMemory = async () => {
     form.value.groupMemory = ''
     originalForm.value.groupMemory = ''
     memoryUpdatedAt.value = null
+    memoryVersion.value = 0
     ElMessage.success('群记忆已清空')
   } finally { clearingMemory.value = false }
 }
@@ -381,7 +384,7 @@ const save = async () => {
         ? null
         : config.memoryInjectionEnabled
     const { data } = await api.put(`/groups/${editingId.value}/config`, {
-      ...config, updateMemory: !memoryUnavailable.value, groupMemory
+      ...config, updateMemory: !memoryUnavailable.value && groupMemory !== originalForm.value.groupMemory, memoryVersion: memoryVersion.value, groupMemory
     })
     ElMessage.success(data.message)
     dialog.value = false

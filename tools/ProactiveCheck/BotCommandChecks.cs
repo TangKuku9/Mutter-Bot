@@ -93,6 +93,8 @@ internal static partial class RuntimeChecks
             "strict allowlist excludes unknown users and retains enabled operators");
         await admin.SavePrivatePolicy(new(false), default);
         Require(await repository.IsPrivateChatEnabledAsync("STRANGER"), "open mode restored");
+        Require(await admin.UpdateGroupConfig("GROUP", new() { Revision = 0 }, default)
+            is Microsoft.AspNetCore.Mvc.ConflictObjectResult, "stale group editor cannot undo QQ commands");
         Require(group is
             {
                 IsEnabled: true, TriggerMode: 2, AiProactiveEnabled: false, ActiveCharacter: "catgirl",

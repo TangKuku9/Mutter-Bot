@@ -301,6 +301,7 @@ async function saveSettings() {
     const { autoCollectStickers, autoNameStickers, useStickersInReplies, useStickersInProactive, stickerSource, stickerReplyTendency,
       stickerProactiveTendency, stickerIntervalMinutes } = settings.value
     const { data } = await api.put(endpoint.value + '/settings', {
+      revision: settings.value.revision,
       autoCollectStickers, autoNameStickers, useStickersInReplies, useStickersInProactive, stickerSource, stickerReplyTendency,
       stickerProactiveTendency, stickerIntervalMinutes
     })

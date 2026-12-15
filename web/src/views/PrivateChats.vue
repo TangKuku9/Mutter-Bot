@@ -133,6 +133,7 @@ const toggle = async (row, field) => {
   togglingIds.value.add(row.userId)
   try {
     await api.put(`/groups/private-chats/${row.userId}`, {
+      originalEnabled: row.isEnabled, originalAdmin: row.isAdmin,
       isEnabled: field === 'isEnabled' ? next : row.isEnabled,
       isAdmin: field === 'isAdmin' ? next : row.isAdmin
     })

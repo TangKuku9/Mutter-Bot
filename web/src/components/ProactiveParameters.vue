@@ -190,7 +190,7 @@ async function loadSelectedGroup(force = false) {
   const task = (async () => {
     try {
       await groupRequest.run(signal => api.get(`/proactive/groups/${encodeURIComponent(id)}/config`, { signal }), ({ data }) => {
-        const draft = { enabled: !!data.enabled, overrides: onlyParameters(data.overrides || {}) }
+        const draft = { revision: data.revision, enabled: !!data.enabled, overrides: onlyParameters(data.overrides || {}) }
         groupStates[id] = { name: data.name, isEnabled: data.isEnabled, memoryAllowed: data.memoryAllowed, original: copy(draft), draft }
       })
     } catch { if (!disposed && scope.value === id) groupError.value = true }
@@ -229,7 +229,7 @@ async function saveCurrent() {
   try {
     const { data } = await api.put(`/proactive/groups/${encodeURIComponent(id)}/config`, copy(selectedGroup.value.draft), { signal: writes.signal })
     if (disposed) return
-    const draft = { enabled: !!data.enabled, overrides: onlyParameters(data.overrides || {}) }
+    const draft = { revision: data.revision, enabled: !!data.enabled, overrides: onlyParameters(data.overrides || {}) }
     groupStates[id] = { name: data.name, isEnabled: data.isEnabled, memoryAllowed: data.memoryAllowed, original: copy(draft), draft }
     ElMessage.success('本群择机参数已保存'); emit('groups-changed')
   } catch { /* API 层提示失败，保留当前草稿供重试。 */ }

@@ -21,7 +21,7 @@ public sealed class GroupStickersController(IGroupStickerLibrary library, AppDbC
 
     public sealed record SettingsRequest(bool AutoCollectStickers, bool UseStickersInReplies, bool UseStickersInProactive,
         int StickerReplyTendency, int StickerProactiveTendency, int StickerIntervalMinutes, bool? AutoNameStickers = null,
-        string? StickerSource = null);
+        string? StickerSource = null, long? Revision = null);
 
     [HttpGet("settings")]
     public async Task<IActionResult> Settings(string groupId, CancellationToken ct)
@@ -35,12 +35,16 @@ public sealed class GroupStickersController(IGroupStickerLibrary library, AppDbC
     public async Task<IActionResult> SaveSettings(string groupId, [FromBody] SettingsRequest request, CancellationToken ct)
     {
         if (!await IsKnownAsync(groupId, ct)) return NotFound();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var group = await db.GroupConfigs.FindAsync([groupId], ct);
         if (group is null)
         {
             group = new GroupConfigEntity { GroupId = groupId };
             db.GroupConfigs.Add(group);
         }
+        if (request.Revision is long revision && revision != group.Revision)
+            return Conflict(new { error = "本群设置已被修改，请刷新后重新编辑。" });
+        group.Revision++;
         group.AutoCollectStickers = request.AutoCollectStickers;
         if (request.AutoNameStickers is { } autoName) group.AutoNameStickers = autoName;
         group.UseStickersInReplies = request.UseStickersInReplies;
@@ -50,6 +54,7 @@ public sealed class GroupStickersController(IGroupStickerLibrary library, AppDbC
         group.StickerProactiveTendency = StickerSettings.NormalizeTendency(request.StickerProactiveTendency);
         group.StickerIntervalMinutes = StickerSettings.NormalizeInterval(request.StickerIntervalMinutes);
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok(await SettingsDtoAsync(groupId, group, ct));
     }
 
@@ -131,7 +136,7 @@ public sealed class GroupStickersController(IGroupStickerLibrary library, AppDbC
 
     private async Task<object> SettingsDtoAsync(string groupId, GroupConfigEntity group, CancellationToken ct) => new
     {
-        group.AutoCollectStickers, group.AutoNameStickers, group.UseStickersInReplies, group.UseStickersInProactive,
+        group.Revision, group.AutoCollectStickers, group.AutoNameStickers, group.UseStickersInReplies, group.UseStickersInProactive,
         group.StickerReplyTendency, group.StickerProactiveTendency, group.StickerIntervalMinutes,
         StickerSource = StickerSettings.NormalizeSource(group.StickerSource),
         OnlineSearchAvailable = ExternalSearchService.CanSearchImages(await configs.GetAiConfigAsync(ct)),

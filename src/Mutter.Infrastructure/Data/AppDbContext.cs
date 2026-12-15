@@ -886,6 +886,7 @@ public class AppDbContext : DbContext
         foreach (var sql in new[]
         {
             "ALTER TABLE \"GroupConfigs\" ADD COLUMN \"PausedUntilUtc\" TEXT NULL",
+            "ALTER TABLE \"GroupConfigs\" ADD COLUMN \"Revision\" INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE \"GroupConfigs\" ADD COLUMN \"AutoCollectStickers\" INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE \"GroupConfigs\" ADD COLUMN \"AutoNameStickers\" INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE \"GroupConfigs\" ADD COLUMN \"UseStickersInReplies\" INTEGER NOT NULL DEFAULT 0",

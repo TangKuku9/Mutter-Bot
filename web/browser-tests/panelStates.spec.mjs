@@ -33,7 +33,7 @@ test('私聊开关保存成功才更新，失败回弹且同行在途禁止并�
   await expect(page.getByText('合成保存失败', { exact: true })).toBeVisible()
   await expect(enable).toHaveAttribute('aria-checked', 'false')
   await expect(enable).toBeEnabled()
-  expect(state.writes[0]).toEqual({ isEnabled: true, isAdmin: false })
+  expect(state.writes[0]).toEqual({ originalEnabled: false, originalAdmin: false, isEnabled: true, isAdmin: false })
 
   // 在途：同一行两个开关都禁用，视觉态保持原值，不允许并发。
   state.failToggle = false
@@ -54,8 +54,8 @@ test('私聊开关保存成功才更新，失败回弹且同行在途禁止并�
   // 成功后再切另一字段，PUT 仍同时携带两个字段。
   await clickSwitch(admin)
   await expect(admin).toHaveAttribute('aria-checked', 'true')
-  expect(state.writes[1]).toEqual({ isEnabled: true, isAdmin: false })
-  expect(state.writes[2]).toEqual({ isEnabled: true, isAdmin: true })
+  expect(state.writes[1]).toEqual({ originalEnabled: false, originalAdmin: false, isEnabled: true, isAdmin: false })
+  expect(state.writes[2]).toEqual({ originalEnabled: true, originalAdmin: false, isEnabled: true, isAdmin: true })
 })
 
 test('手机端群列表读取失败显示提示，重试后恢复群选择', async ({ page }) => {

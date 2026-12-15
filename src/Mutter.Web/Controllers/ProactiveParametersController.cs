@@ -28,6 +28,7 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
     /// </summary>
     public sealed class GroupParametersDto
     {
+        public long? Revision { get; set; }
         public bool? Enabled { get; set; }
         public ProactiveOverrides? Overrides { get; set; }
     }
@@ -65,7 +66,7 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
         effective.MemoryInjectionEnabled = effective.MemoryInjectionEnabled && memoryAllowed;
         return Ok(new
         {
-            GroupId = id, Name = known?.Name, IsEnabled = isEnabled,
+            Revision = group?.Revision ?? 0, GroupId = id, Name = known?.Name, IsEnabled = isEnabled,
             Enabled = group?.AiProactiveEnabled ?? false,
             Overrides = overrides,
             EffectiveConfig = effective,
@@ -77,6 +78,7 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
     public async Task<IActionResult> SaveGroup(string groupId, [FromBody] GroupParametersDto dto, CancellationToken ct)
     {
         var id = groupId.Trim();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var entity = await db.GroupConfigs.SingleOrDefaultAsync(g => g.GroupId == id, ct);
         if (entity is null)
         {
@@ -86,6 +88,9 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
             entity = new GroupConfigEntity { GroupId = id, IsEnabled = true };
             db.GroupConfigs.Add(entity);
         }
+        if (dto.Revision is long revision && revision != entity.Revision)
+            return Conflict(new { error = "群配置已被修改，请重新加载后编辑。" });
+        entity.Revision++;
         if (dto.Overrides is not null)
         {
             var values = dto.Overrides;
@@ -98,6 +103,7 @@ public sealed class ProactiveParametersController(AppDbContext db, IConfigReposi
         }
         if (dto.Enabled.HasValue) entity.AiProactiveEnabled = dto.Enabled.Value;
         await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return await GetGroup(id, ct);
     }
 

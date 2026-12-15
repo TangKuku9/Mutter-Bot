@@ -118,6 +118,31 @@ test('回复设置保存失败后保留编辑，取消后重新读取', async ({
   expect(writes).toHaveLength(0)
 })
 
+test('群公告读取失败不能覆盖原内容，重试后恢复', async ({ page }) => {
+  const writes = await fixture(page)
+  await page.route('**/api/qq/groups/G1', r => r.fulfill({ status: 503, json: {} }), { times: 1 })
+  await page.goto('/#/groups')
+  await page.getByRole('button', { name: 'QQ 能力' }).first().click()
+  const save = page.getByText('保存公告设置')
+  await expect(save).toBeDisabled()
+  await page.getByText('重试', { exact: true }).click()
+  await expect(page.getByPlaceholder('管理员补充的群规或活动信息')).toHaveValue('周一例会')
+  await expect(save).toBeEnabled()
+  expect(writes).toEqual([])
+})
+
+test('统计切换失败后显示上次成功的天数', async ({ page }) => {
+  await fixture(page)
+  await page.route('**/api/chat/usage?*', r => r.request().url().includes('days=30')
+    ? r.fulfill({ status: 503, json: {} })
+    : r.fulfill({ json: { summary: { callCount: 27 } } }))
+  await page.goto('/#/ai-stats')
+  await expect(page.getByText('27', { exact: true })).toBeVisible()
+  await page.getByText('30 天', { exact: true }).click()
+  await expect(page.getByText('加载失败，仍显示最近 7 天的数据')).toBeVisible()
+  await expect(page.locator('.el-radio-button.is-active')).toHaveText('7 天')
+})
+
 test('没有备注时按 QQ 群名查找', async ({ page }) => {
   await fixture(page)
   await page.route('**/api/groups', r => r.fulfill({ json: [{ groupOpenId: 'G1', qqName: '测试群名' }] }))

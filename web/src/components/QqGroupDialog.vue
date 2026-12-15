@@ -1,6 +1,9 @@
 <template>
   <el-dialog :model-value="true" width="min(620px, 95vw)" :title="group.name || state.name || 'QQ 群能力'"
     :close-on-click-modal="false" @closed="$emit('close')">
+    <el-alert v-if="!loading && !loaded" type="warning" :closable="false" title="公告设置读取失败，已禁止保存">
+      <el-button link type="primary" @click="initialize">重试</el-button>
+    </el-alert>
     <div v-loading="loading" class="qq">
       <div class="line"><b>QQ 授权状态</b>
         <el-button size="small" :loading="busy" @click="sync">从 QQ 同步</el-button>
@@ -12,12 +15,12 @@
       <el-alert v-if="warnings" :title="warnings" :closable="false" type="warning" />
       <el-alert v-if="state.scope && state.scope !== 'all'" title="本群普通消息接收受限，择机发言和群摘要可能缺少上下文。" :closable="false" type="info" />
       <el-divider />
-      <div class="line"><b>群公告问答</b><el-switch v-model="enabled" active-text="按需读取" /></div>
+      <div class="line"><b>群公告问答</b><el-switch :disabled="!loaded || busy" v-model="enabled" active-text="按需读取" /></div>
       <small>开启后，群内询问公告或群规时会将文字资料发送至已配置的模型。QQ 查询需白名单。手填群规始终可用 /notice 查看。</small>
-      <el-input v-model="manual" type="textarea" :rows="3" placeholder="管理员补充的群规或活动信息" maxlength="1200" show-word-limit />
+      <el-input :disabled="!loaded || busy" v-model="manual" type="textarea" :rows="3" placeholder="管理员补充的群规或活动信息" maxlength="1200" show-word-limit />
       <div class="line">
         <el-button size="small" :disabled="busy" @click="preview">预览已保存的公告</el-button>
-        <el-button size="small" type="primary" :loading="busy" @click="save">保存公告设置</el-button>
+        <el-button size="small" type="primary" :loading="busy" :disabled="!loaded" @click="save">保存公告设置</el-button>
       </div>
       <pre v-if="sample">{{ sample }}</pre>
       <el-divider />
@@ -64,10 +67,15 @@ async function refresh(initial) {
     enabled.value = !!state.value.useNotices
   }
 }
-onMounted(async () => {
-  try { await refresh(true) } finally { loading.value = false }
-})
-timer = setInterval(() => { if (!busy.value && !document.hidden) refresh(false).catch(() => {}) }, 15000)
+const loaded = ref(false)
+async function initialize() {
+  loading.value = true
+  try { await refresh(true); loaded.value = true }
+  catch { loaded.value = false }
+  finally { loading.value = false }
+}
+onMounted(initialize)
+timer = setInterval(() => { if (loaded.value && !busy.value && !document.hidden) refresh(false).catch(() => {}) }, 15000)
 onUnmounted(() => clearInterval(timer))
 async function run(fn) {
   if (busy.value) return
@@ -81,6 +89,7 @@ const sync = () => run(async () => {
   if (!warnings.value) ElMessage.success('QQ 状态已同步')
 })
 const save = () => run(async () => {
+  if (!loaded.value) return
   await api.put(path + '/notices', { enabled: enabled.value, manual: manual.value })
   sample.value = ''
   ElMessage.success('本群公告设置已保存')

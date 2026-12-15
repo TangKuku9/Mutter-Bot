@@ -1,5 +1,8 @@
 <template>
   <div v-loading="loading">
+    <el-alert v-if="loadError" type="warning" :closable="false" :title="loadedDays ? '加载失败，仍显示最近 ' + loadedDays + ' 天的数据' : '统计暂时无法读取'">
+      <el-button link type="primary" @click="load">重试</el-button>
+    </el-alert>
     <el-card shadow="never">
       <div class="toolbar">
         <span>统计范围：</span>
@@ -71,7 +74,7 @@ import { useMediaQuery } from '../useMediaQuery'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, GraphicComponent, CanvasRenderer])
 
-const days = ref(7)
+const days = ref(7), loadedDays = ref(null), loadError = ref(false)
 const singleColumn = useMediaQuery('(max-width: 600px)')
 const daily = ref([])
 const groups = ref([])
@@ -206,12 +209,19 @@ const load = async () => {
   const range = days.value
   try {
     await request.run((signal) => api.get('/chat/usage', { params: { days: range }, signal }), ({ data }) => {
+      loadedDays.value = range
+      loadError.value = false
       daily.value = data.daily || []
       groups.value = (data.groups || []).slice(0, 10)
       users.value = (data.users || []).slice(0, 10)
       summary.value = data.summary || {}
     })
-  } catch { /* 统一错误提示 */ }
+  } catch {
+    if (days.value === range) {
+      loadError.value = true
+      if (loadedDays.value) days.value = loadedDays.value
+    }
+  }
   finally { if (!request.pending) loading.value = false }
 }
 

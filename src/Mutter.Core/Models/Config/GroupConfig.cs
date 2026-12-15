@@ -13,6 +13,7 @@ public class GroupConfig
     /// <summary>本群是否参与 AI 择机发言（仍需全局开关同时打开）。</summary>
     public bool AiProactiveEnabled { get; set; }
     public DateTime? PausedUntilUtc { get; set; }
+    public long Revision { get; set; }
     public bool AutoCollectStickers { get; set; }
     public bool UseStickersInReplies { get; set; }
     public bool UseStickersInProactive { get; set; }

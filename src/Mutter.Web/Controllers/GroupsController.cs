@@ -36,6 +36,7 @@ public class GroupsController : ControllerBase
             return new
             {
                 g.GroupOpenId,
+                Revision = cfg?.Revision ?? 0,
                 PausedUntilUtc = cfg?.PausedUntilUtc is { } until && until > _clock.GetUtcNow().UtcDateTime
                     ? DateTime.SpecifyKind(until, DateTimeKind.Utc) : (DateTime?)null,
                 g.Name,
@@ -79,6 +80,8 @@ public class GroupsController : ControllerBase
 
         /// <summary>群级群记忆注入覆盖：null = 跟随全局。</summary>
         public bool? MemoryInjectionEnabled { get; set; }
+        public long? Revision { get; set; }
+        public long? MemoryVersion { get; set; }
         public bool UpdateMemory { get; set; }
         public string? GroupMemory { get; set; }
     }
@@ -95,6 +98,9 @@ public class GroupsController : ControllerBase
             _db.GroupConfigs.Add(entity);
         }
 
+        if (dto.Revision is long revision && revision != entity.Revision)
+            return Conflict(new { error = "群配置已被其他管理员或指令修改，请刷新群列表后重新编辑。" });
+        entity.Revision++;
         if (entity.IsEnabled != dto.IsEnabled || entity.TriggerMode != (dto.TriggerMode == 2 ? 2 : 0))
             await AutomaticMemoryRepository.InvalidateAsync(_db, groupId, _clock.GetUtcNow().UtcDateTime, ct);
         entity.IsEnabled = dto.IsEnabled;
@@ -122,6 +128,8 @@ public class GroupsController : ControllerBase
         if (dto.UpdateMemory)
         {
             var memory = await _db.GroupMemories.SingleOrDefaultAsync(m => m.GroupId == groupId, ct);
+            if (dto.MemoryVersion is long version && version != (memory?.Version ?? 0))
+                return Conflict(new { error = "群记忆已更新，请重新打开编辑框。" });
             if (memory is null)
             {
                 memory = new GroupMemoryEntity { GroupId = groupId };
@@ -179,6 +187,8 @@ public class GroupsController : ControllerBase
     {
         public bool IsEnabled { get; set; }
         public bool IsAdmin { get; set; }
+        public bool? OriginalEnabled { get; set; }
+        public bool? OriginalAdmin { get; set; }
     }
 
     /// <summary>新增/更新私聊白名单用户。</summary>
@@ -188,7 +198,11 @@ public class GroupsController : ControllerBase
         if (string.IsNullOrWhiteSpace(userId))
             return BadRequest(new { error = "缺少用户 ID" });
 
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
         var entity = await _db.PrivateChatConfigs.FirstOrDefaultAsync(c => c.UserId == userId, ct);
+        if ((dto.OriginalEnabled.HasValue && dto.OriginalEnabled != entity?.IsEnabled)
+            || (dto.OriginalAdmin.HasValue && dto.OriginalAdmin != entity?.IsAdmin))
+            return Conflict(new { error = "该用户的私聊权限已更改，请刷新后再试。" });
         if (entity is null)
         {
             entity = new PrivateChatConfigEntity { UserId = userId };
@@ -199,6 +213,7 @@ public class GroupsController : ControllerBase
         entity.IsAdmin = dto.IsAdmin;
 
         await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return Ok(new { message = "私聊配置已保存" });
     }
 
