@@ -974,6 +974,8 @@ public class AppDbContext : DbContext
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"QqMessageIndex\" TEXT",
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"QuotedContextJson\" TEXT",
             "ALTER TABLE \"ChatMessages\" ADD COLUMN \"IsCommand\" INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE \"AiConfigs\" ADD COLUMN \"FallbackConnectionId\" TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE \"AiConfigs\" ADD COLUMN \"FallbackModelName\" TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"GroupMemoryInjectionEnabled\" INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE \"OutgoingReplies\" ADD COLUMN \"AiOperationId\" TEXT",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"ContextWindowTokens\" INTEGER NOT NULL DEFAULT 32768",

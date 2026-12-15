@@ -11,6 +11,17 @@ public partial class ConfigController
     {
         dto.ProviderConnectionId = (dto.ProviderConnectionId ?? "").Trim();
         dto.ProviderConnectionVersion ??= "";
+        dto.FallbackConnectionId = (dto.FallbackConnectionId ?? "").Trim();
+        dto.FallbackModelName = (dto.FallbackModelName ?? "").Trim();
+        if (dto.FallbackConnectionId.Length != 0 || dto.FallbackModelName.Length != 0)
+        {
+            if (dto.ProviderConnectionId == dto.FallbackConnectionId && dto.ModelName?.Trim() == dto.FallbackModelName)
+                return "备用模型与主模型不能是同一连接下的同一模型";
+            var backup = await _dbContext.AiProviderConnections.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.Id == dto.FallbackConnectionId);
+            if (backup == null || !AiConnectionStore.Models(backup).Any(m => m.Id == dto.FallbackModelName))
+                return "请选择有效的备用连接和模型，或关闭备用模型";
+        }
         if (dto.ProviderConnectionId.Length == 0) return null; // 兼容旧 API 与未绑定的旧预设。
         var connection = await _dbContext.AiProviderConnections.AsNoTracking()
             .FirstOrDefaultAsync(c => c.Id == dto.ProviderConnectionId);

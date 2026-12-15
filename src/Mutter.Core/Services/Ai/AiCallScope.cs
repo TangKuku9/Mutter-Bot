@@ -69,6 +69,7 @@ public sealed class AiCallScope : IDisposable
     /// <summary>候选自动资料；最终是否保留由执行入口在完整请求预算裁剪后记录。</summary>
     public AutomaticMemoryRecall AutomaticMemory { get; set; } = AutomaticMemoryRecall.Empty;
     public Func<string, CancellationToken, Task>? OnPartialAnswer { get; set; }
+    public bool UsedFallback { get; set; }
     public string Stage { get; set; } = "generate";
     public int Attempts => _root._attempts;
     public bool HasAttemptsRemaining => Volatile.Read(ref _root._attempts) < _root._maxAttempts;

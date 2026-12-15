@@ -314,10 +314,49 @@ public class AiChatService : IAiChatService
         }
     }
 
+    private static bool CanSwitchModel(Exception error)
+    {
+        if (error is AiRequestException api) return api.StatusCode is 401 or 403 or 404 or 429;
+        var http = error as HttpRequestException ?? error.InnerException as HttpRequestException;
+        return http?.HttpRequestError == HttpRequestError.NameResolutionError
+            || http?.InnerException is System.Net.Sockets.SocketException
+                { SocketErrorCode: System.Net.Sockets.SocketError.ConnectionRefused };
+    }
+
     private async Task<AiChatResponse> SendSingleAsync(
         AiChatRequest request, AiConfig config, AiSearchStrategy strategy, CancellationToken ct)
     {
-        var response = await _executor.ExecuteAsync(request, config, strategy, ct);
+        AiChatResponse response;
+        var scope = AiCallScope.Current;
+        try { response = await _executor.ExecuteAsync(request, config, strategy, ct); }
+        catch (Exception ex) when (config.Fallback is not null && scope is { UsedFallback: false, HasAttemptsRemaining: true }
+            && scope.Purpose is "chat" or "reply" or "proactive" or "command-summary" or "command-search"
+            && !ct.IsCancellationRequested && CanSwitchModel(ex))
+        {
+            var target = config.Fallback;
+            var backup = target with
+            {
+                Temperature = config.Temperature,
+                MaxTokens = AiRequestBudget.ClampOutputTokens(Math.Min(target.MaxTokens, config.MaxTokens), target.ContextWindowTokens),
+                MaxInputTokens = Math.Min(config.MaxInputTokens, target.MaxInputTokens)
+            };
+            scope.UsedFallback = true;
+            var stage = scope.Stage;
+            scope.Stage = stage + "-fallback";
+            RuntimeActivity.Current?.Mark("fallback", backup.ModelName);
+            _logger.LogWarning("主模型明确不可用，使用备用模型 model={Model} operation={Operation}", backup.ModelName, scope.OperationId);
+            try
+            {
+                // 已注入资料的请求须整体容纳当轮提问；备用模型也不能裁掉问题。
+                response = await _executor.ExecuteAsync(request with { Search = AiSearchIntent.Off },
+                    backup, AiSearchStrategy.CompatNoSearch, ct);
+            }
+            catch (AiRequestException rejected) when (rejected.IsDeterministicRejection)
+            {
+                throw new InvalidOperationException("备用模型拒绝请求", rejected);
+            }
+            finally { scope.Stage = stage; }
+        }
         if (request.IsGroupMention)
         {
             // 在生成 Markdown、卡片标题和纯文字回退之前统一处理，历史与实际投递保持一致。

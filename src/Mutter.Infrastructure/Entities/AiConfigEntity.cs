@@ -2,6 +2,8 @@ namespace Mutter.Infrastructure.Entities;
 
 public class AiConfigEntity
 {
+    public string FallbackConnectionId { get; set; } = string.Empty;
+    public string FallbackModelName { get; set; } = string.Empty;
     public string ProviderConnectionId { get; set; } = string.Empty;
     public int Id { get; set; }
     public string ApiBaseUrl { get; set; } = string.Empty;

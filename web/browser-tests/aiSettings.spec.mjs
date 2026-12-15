@@ -752,3 +752,16 @@ for (const [width, darkMode] of [[1440, false], [390, false], [1440, true], [320
     }
   })
 }
+
+test('启用备用连接和模型可保存，保留主配置', async ({ page }) => {
+  const state = await setup(page)
+  await page.getByText('启用备用模型', { exact: true }).click()
+  await page.getByTestId('fallback-connection-select').click()
+  await page.getByRole('option', { name: /示例服务商/ }).click()
+  await expect(page.getByTestId('fallback-model-select')).toContainText('other-model')
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect.poll(() => state.writes.at(-1)?.body).toMatchObject({
+    providerConnectionId: 'primary', modelName: 'daily-model',
+    fallbackConnectionId: 'alternate', fallbackModelName: 'other-model'
+  })
+})

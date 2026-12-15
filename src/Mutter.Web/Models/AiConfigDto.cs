@@ -6,6 +6,8 @@ namespace Mutter.Web.Models;
 /// </summary>
 public class AiConfigInputDto
 {
+    public string FallbackConnectionId { get; set; } = string.Empty;
+    public string FallbackModelName { get; set; } = string.Empty;
     public string ProviderConnectionId { get; set; } = string.Empty;
     public string ProviderConnectionVersion { get; set; } = string.Empty;
     public string ApiBaseUrl { get; set; } = string.Empty;

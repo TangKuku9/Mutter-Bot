@@ -93,6 +93,12 @@
               <el-button :disabled="formBusy || !selectedConnection || !selectedModel" :loading="connectionTesting" @click="testCurrentModel">测试当前模型</el-button>
             </div>
             <p v-if="selectedConnection" class="hint ai-connection-address">{{ selectedConnection.apiBaseUrl }}</p>
+            <el-switch v-model="form.fallbackEnabled" active-text="启用备用模型" @change="toggleFallback" />
+            <template v-if="form.fallbackEnabled">
+              <p class="hint">主模型限流、拒绝访问或无法建立连接时，允许将本次对话和附件发送给下方模型。超时和结果不明时不会重发。备用模型不调用内建联网。</p>
+              <ProviderModelPicker v-model:connection-id="form.fallbackConnectionId" v-model:model-name="form.fallbackModelName"
+                id-prefix="fallback" :connections="form.connections" :remember-recent="false" :disabled="formBusy" />
+            </template>
             <el-alert v-if="connectionTestResult" :title="connectionTestResult" type="success" :closable="false" />
           </div>
         </el-card>
@@ -995,6 +1001,8 @@ const configPayload = (config = form.value) => ({
   apiBaseUrl: config.apiBaseUrl || '',
   apiKey: config.providerConnectionId ? '' : config.apiKey || '',
   modelName: config.modelName || '',
+  fallbackConnectionId: config.fallbackConnectionId || '',
+  fallbackModelName: config.fallbackModelName || '',
   systemPrompt: config.systemPrompt || '',
   personality: config.personality || '',
   temperature: config.temperature ?? 0.7,
@@ -1019,6 +1027,13 @@ const configPayload = (config = form.value) => ({
     fallbackToBuiltin: !!config.externalSearch?.fallbackToBuiltin
   }
 })
+
+function toggleFallback(value) {
+  if (!value) {
+    form.value.fallbackConnectionId = ''
+    form.value.fallbackModelName = ''
+  }
+}
 
 const isDirty = computed(() =>
   !!baseline.value && JSON.stringify(configPayload()) !== baseline.value)

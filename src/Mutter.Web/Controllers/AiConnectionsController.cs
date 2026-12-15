@@ -61,12 +61,14 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
             .Select(c => ToDto(c, c.Id == currentId, references.GetValueOrDefault(c.Id))).ToList();
     }
 
-    private static string ReadConnectionId(string json)
+    private static string ReadConnectionId(string json) => ReadId(json, "providerConnectionId");
+
+    private static string ReadId(string json, string key)
     {
         try
         {
             using var parsed = JsonDocument.Parse(json);
-            return parsed.RootElement.TryGetProperty("providerConnectionId", out var id)
+            return parsed.RootElement.TryGetProperty(key, out var id)
                 && id.ValueKind == JsonValueKind.String ? id.GetString() ?? "" : "";
         }
         catch (JsonException) { return ""; }
@@ -146,8 +148,11 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
         if (memoryConfigs.Any(c => previousModelIds.Contains(c.ModelName) && !modelIds.Contains(c.ModelName)))
             return Conflict(new { error = "模型仍被群记忆使用，请先修改对应群的总结模型" });
         var current = await db.AiConfigs.FirstOrDefaultAsync(c => c.ProviderConnectionId == id, ct);
+        var backup = await db.AiConfigs.AsNoTracking().FirstOrDefaultAsync(c => c.FallbackConnectionId == id, ct);
+        if (backup != null && !modelIds.Contains(backup.FallbackModelName))
+            return Conflict(new { error = "模型正用作备用模型，请先修改 AI 设置" });
         var referenced = (await db.AiPresets.ToListAsync(ct))
-            .Where(p => ReadConnectionId(p.ConfigJson) == id).ToList();
+            .Where(p => ReadConnectionId(p.ConfigJson) == id || ReadId(p.ConfigJson, "fallbackConnectionId") == id).ToList();
         foreach (var preset in referenced)
         {
             AiPresetConfigDto? config;
@@ -160,7 +165,8 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
                 // 损坏的预设本来就无法应用，不该阻塞连接维护。
                 continue;
             }
-            if (config != null && !modelIds.Contains(config.ModelName))
+            if (config != null && (config.ProviderConnectionId == id && !modelIds.Contains(config.ModelName)
+                || config.FallbackConnectionId == id && !modelIds.Contains(config.FallbackModelName)))
                 return Conflict(new { error = $"模型仍被预设「{preset.Name}」使用，请先修改该预设" });
         }
         if (current != null && !modelIds.Contains(current.ModelName))
@@ -223,12 +229,12 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         var connection = await db.AiProviderConnections.FindAsync([id], ct);
         if (connection == null) return NotFound();
-        if (await db.AiConfigs.AnyAsync(c => c.ProviderConnectionId == id, ct))
+        if (await db.AiConfigs.AnyAsync(c => c.ProviderConnectionId == id || c.FallbackConnectionId == id, ct))
             return Conflict(new { error = "该连接正在使用，请先切换并保存当前 AI 配置" });
         if ((await db.GroupMemoryLearningStates.AsNoTracking().Select(s => s.ConfigJson).ToListAsync(ct))
             .Select(AutomaticMemoryConfig.Decode).Any(c => c.ProviderConnectionId == id))
             return Conflict(new { error = "该连接仍被群记忆引用，请先修改对应群的总结连接" });
-        if ((await db.AiPresets.Select(p => p.ConfigJson).ToListAsync(ct)).Any(p => ReadConnectionId(p) == id))
+        if ((await db.AiPresets.Select(p => p.ConfigJson).ToListAsync(ct)).Any(p => ReadConnectionId(p) == id || ReadId(p, "fallbackConnectionId") == id))
             return Conflict(new { error = "该连接仍被预设引用，请先修改或删除对应预设" });
         db.AiProviderConnections.Remove(connection);
         await db.SaveChangesAsync(ct);

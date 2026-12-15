@@ -41,6 +41,8 @@ public class ConfigRepository : IConfigRepository
             ApiBaseUrl = entity.ApiBaseUrl,
             ApiKey = entity.ApiKey,
             ModelName = entity.ModelName,
+            FallbackConnectionId = entity.FallbackConnectionId,
+            FallbackModelName = entity.FallbackModelName,
             SystemPrompt = entity.SystemPrompt,
             Personality = entity.Personality,
             Temperature = entity.Temperature,
@@ -74,6 +76,25 @@ public class ConfigRepository : IConfigRepository
                 _logger?.LogWarning(
                     "AI 配置引用的服务商连接已不存在，本次回退旧字段运行 connection={Connection}",
                     entity.ProviderConnectionId);
+            }
+        }
+        if (config.FallbackConnectionId.Length > 0 && (config.FallbackConnectionId != config.ProviderConnectionId
+            || config.FallbackModelName != config.ModelName))
+        {
+            var backup = await _dbContext.AiProviderConnections.AsNoTracking()
+                .SingleOrDefaultAsync(c => c.Id == config.FallbackConnectionId, ct);
+            if (backup != null && AiConnectionStore.Models(backup).FirstOrDefault(m => m.Id == config.FallbackModelName) is { } model)
+            {
+                // 只复用生成参数，认证、协议和请求头完全来自备用连接。
+                var target = new AiConfig
+                {
+                    ModelName = model.Id, Temperature = config.Temperature,
+                    ContextWindowTokens = model.ContextWindowTokens ?? config.ContextWindowTokens,
+                    MaxInputTokens = config.MaxInputTokens,
+                    MaxTokens = model.MaxOutputTokens ?? config.MaxTokens
+                };
+                AiConnectionStore.Apply(target, backup);
+                config.Fallback = target;
             }
         }
         return config;
@@ -119,6 +140,8 @@ public class ConfigRepository : IConfigRepository
                 ApiBaseUrl = config.ApiBaseUrl,
                 ApiKey = config.ApiKey,
                 ModelName = config.ModelName,
+                FallbackConnectionId = config.FallbackConnectionId,
+                FallbackModelName = config.FallbackModelName,
                 SystemPrompt = config.SystemPrompt,
                 Personality = config.Personality,
                 Temperature = config.Temperature,
@@ -145,6 +168,8 @@ public class ConfigRepository : IConfigRepository
             entity.ApiBaseUrl = config.ApiBaseUrl;
             entity.ApiKey = config.ApiKey;
             entity.ModelName = config.ModelName;
+            entity.FallbackConnectionId = config.FallbackConnectionId;
+            entity.FallbackModelName = config.FallbackModelName;
             entity.SystemPrompt = config.SystemPrompt;
             entity.Personality = config.Personality;
             entity.Temperature = config.Temperature;

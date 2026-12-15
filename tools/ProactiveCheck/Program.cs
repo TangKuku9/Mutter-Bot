@@ -1185,6 +1185,21 @@ await NewExtChat(imageBudget, lots).ChatReplyAsync(AiConfig.DefaultSystemPrompt,
 var fit = AiRequestBudget.Fit(imageBudget.Last!, small);
 Check(fit.HasImages && fit.Messages.Any(m => m.Text.Contains("原图是否需要修复"))
     && fit.LastUserText.Contains("【检索资料】"), "外搜小窗口保留问题和图片，优先压缩检索资料");
+foreach (var statusCode in new[] { 429, 401, 503 })
+{
+    var attempts = 0;
+    var failover = new ExternalSearchCaptureExecutor((_, _) => ++attempts == 1
+        ? throw new AiRequestException(statusCode, "synthetic") : new AiChatResponse { Content = "备用回答" });
+    var primary = new AiConfig { ModelName = "main", Fallback = new AiConfig { ModelName = "backup" } };
+    try
+    {
+        await NewExtChat(failover, lots).ChatAsync("系统", [("user", "问题")], primary);
+    }
+    catch (AiRequestException ex) when (ex.StatusCode == 503) { }
+    Check(failover.Models.SequenceEqual(statusCode == 503 ? new[] { "main" } : new[] { "main", "backup" }),
+        $"模型切换 HTTP {statusCode} 明确拒绝才允许一次备用请求");
+}
+
 // 1) Force + 显式检索词（择机 Phase 2 / 两段式第二阶段的调用形状）
 var forceExecutor = new ExternalSearchCaptureExecutor();
 var forceProvider = new FakeSearchProvider("searxng",
@@ -2437,12 +2452,14 @@ file sealed class ExternalSearchCaptureExecutor(
     Func<AiChatRequest, AiSearchStrategy, AiChatResponse>? handler = null) : IAiModelExecutor
 {
     public List<(AiChatRequest Request, AiSearchStrategy Strategy)> Calls { get; } = new();
+    public List<string> Models { get; } = new();
     public AiChatRequest? Last => Calls.Count == 0 ? null : Calls[^1].Request;
     public AiSearchStrategy? Strategy => Calls.Count == 0 ? null : Calls[^1].Strategy;
 
     public Task<AiChatResponse> ExecuteAsync(
         AiChatRequest request, AiConfig config, AiSearchStrategy strategy, CancellationToken ct)
     {
+        Models.Add(config.ModelName);
         Calls.Add((request, strategy));
         return Task.FromResult(handler?.Invoke(request, strategy) ?? new AiChatResponse { Content = "ok" });
     }

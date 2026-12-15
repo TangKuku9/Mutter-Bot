@@ -90,6 +90,8 @@ public partial class ConfigController : ControllerBase
             ApiBaseUrl = connection?.ApiBaseUrl ?? entity.ApiBaseUrl,
             ApiKey = hasKey ? AiConnectionStore.SecretMask : "",
             ModelName = entity.ModelName,
+            FallbackConnectionId = entity.FallbackConnectionId,
+            FallbackModelName = entity.FallbackModelName,
             SystemPrompt = entity.SystemPrompt,
             Personality = entity.Personality,
             Temperature = entity.Temperature,
@@ -509,6 +511,8 @@ public partial class ConfigController : ControllerBase
         entity.ApiBaseUrl = dto.ApiBaseUrl;
         entity.ApiKey = apiKey;
         entity.ModelName = dto.ModelName;
+        entity.FallbackConnectionId = dto.FallbackConnectionId;
+        entity.FallbackModelName = dto.FallbackModelName;
         entity.SystemPrompt = dto.SystemPrompt;
         entity.Personality = dto.Personality;
         entity.Temperature = dto.Temperature;
@@ -698,6 +702,8 @@ public partial class ConfigController : ControllerBase
             ProviderConnectionId = entity.ProviderConnectionId,
             ApiBaseUrl = entity.ApiBaseUrl,
             ModelName = entity.ModelName,
+            FallbackConnectionId = entity.FallbackConnectionId,
+            FallbackModelName = entity.FallbackModelName,
             SystemPrompt = entity.SystemPrompt,
             Personality = entity.Personality,
             Temperature = entity.Temperature,
@@ -724,6 +730,8 @@ public partial class ConfigController : ControllerBase
         ProviderConnectionVersion = input.ProviderConnectionVersion,
         ApiBaseUrl = input.ApiBaseUrl,
         ModelName = input.ModelName,
+        FallbackConnectionId = input.FallbackConnectionId,
+        FallbackModelName = input.FallbackModelName,
         SystemPrompt = input.SystemPrompt,
         Personality = input.Personality,
         Temperature = input.Temperature,

@@ -25,6 +25,9 @@ export function normalizeAiSettings(data) {
     maxAttachedImages: 3, groupMemoryInjectionEnabled: true, webSearchEnabled: false, webSearchImageMode: 'auto',
     availableProviders: [], availableCharacters: [], ...source,
     providerConnectionId: orEmpty(source.providerConnectionId),
+    fallbackEnabled: !!source.fallbackConnectionId,
+    fallbackConnectionId: orEmpty(source.fallbackConnectionId),
+    fallbackModelName: orEmpty(source.fallbackModelName),
     providerConnectionVersion: orEmpty(source.providerConnectionVersion),
     connections: Array.isArray(source.connections) ? source.connections : [],
     // 已选用策略的字符串字段 null/undefined → ''（与后端 string.Empty 默认一致）
@@ -38,6 +41,9 @@ export function normalizeAiSettings(data) {
 
 export function aiSettingsError(form) {
   const externalSearch = form.externalSearch && typeof form.externalSearch === 'object' ? form.externalSearch : defaultExternalSearch()
+  if (form.fallbackEnabled && (!form.fallbackConnectionId || !form.fallbackModelName)) return '请选择备用连接和模型。'
+  if (form.fallbackEnabled && form.fallbackConnectionId === form.providerConnectionId && form.fallbackModelName === form.modelName)
+    return '备用模型不能与主模型完全相同。'
   const temperature = form.temperature
   if (temperature == null || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) return '请填写 0～2 之间的回复随机度。'
   for (const [key, label, min, max] of [

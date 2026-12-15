@@ -103,10 +103,22 @@ internal static class AiConnectionChecks
                 && !JsonSerializer.Serialize(list).Contains("account-b-secret", StringComparison.Ordinal), "connection catalog must mask credentials");
             var b = list.Single(c => c.Id == migratedConfig.ProviderConnectionId);
             var currentInput = Config(b.Id!, "Model/A");
+            currentInput.FallbackModelName = "Model/A";
+            currentInput.FallbackConnectionId = b.Id!;
+            Require(await configApi.UpdateAiConfig(currentInput) is BadRequestObjectResult, "fallback cannot duplicate primary");
+            currentInput.FallbackConnectionId = currentConnectionId;
             currentInput.ApiKey = "old-masked-placeholder";
             currentInput.ApiBaseUrl = "https://wrong-target.example.test/v1";
             Require(await configApi.UpdateAiConfig(currentInput) is NoContentResult, "connection can be selected through the normal config API");
             var runtime = (await new ConfigRepository(db).GetAiConfigAsync())!;
+            Require(runtime.Fallback is { ModelName: "Model/A", ApiKey: "account-a-secret" }
+                && runtime.Fallback.ProviderConnectionId == currentConnectionId, "fallback resolves its own credentials");
+            var form = (AiConfigDto)((OkObjectResult)(await configApi.GetAiConfig()).Result!).Value!;
+            Require(form.FallbackConnectionId == currentConnectionId && form.FallbackModelName == "Model/A"
+                && !JsonSerializer.Serialize(form).Contains("account-a-secret"), "fallback selection round-trips without credentials");
+            currentInput.FallbackConnectionId = currentInput.FallbackModelName = "";
+            Require(await configApi.UpdateAiConfig(currentInput) is NoContentResult
+                && (await new ConfigRepository(db).GetAiConfigAsync())!.Fallback == null, "fallback can be cleared");
             Require(runtime.ApiKey == "account-b-secret" && runtime.ApiBaseUrl == b.ApiBaseUrl, "runtime resolves the selected connection, ignoring stale form credentials");
             Require((await configApi.ApplyAiPreset((await db.AiPresets.SingleAsync(p => p.Name == "unknown")).Id)).Result is BadRequestObjectResult,
                 "ambiguous keyless legacy preset requires explicit binding");
