@@ -157,7 +157,7 @@ public sealed class ExternalSearchService
             var elapsed = _clock.GetElapsedTime(started);
             _logger.LogInformation(
                 "外搜完成 provider={Provider} hits={Hits} elapsedMs={Elapsed} query={Query}",
-                provider.Id, result.Hits.Count, (long)elapsed.TotalMilliseconds, Truncate(query, 80));
+                provider.Id, result.Hits.Count, (long)elapsed.TotalMilliseconds, LogPrivacy.Content(Truncate(query, 80)));
             RecordSuccess(provider.Id);
             return result;
         }

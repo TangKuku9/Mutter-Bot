@@ -301,7 +301,7 @@ public sealed class ProactiveWorkflow
 
         await NotifySentAsync(window.GroupId, line, usage);
         _logger.LogInformation("择机发言已发出 group={GroupId} channel={Outcome} line={Line}",
-            window.GroupId, result.Outcome, line);
+            window.GroupId, result.Outcome, LogPrivacy.Content(line));
     }
 
     /// <summary>判定提示词 = 择机规则 + 发言倾向 + 当前人设，保证真要开口时和 @ 回复是同一个人。</summary>
@@ -343,7 +343,7 @@ public sealed class ProactiveWorkflow
             var tookMs = (long)(_clock.GetUtcNow().UtcDateTime - startedAt).TotalMilliseconds;
             _logger.LogInformation(
                 "择机联网改写完成 group={GroupId} 用时={Ms}ms query={Query} declined={Declined}",
-                window.GroupId, tookMs, query, line is null);
+                window.GroupId, tookMs, LogPrivacy.Content(query), line is null);
 
             return new SpeechRewrite(line, line is null, null,
                 response.PromptTokens, response.CompletionTokens);

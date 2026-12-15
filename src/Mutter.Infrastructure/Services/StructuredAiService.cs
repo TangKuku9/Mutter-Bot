@@ -82,7 +82,7 @@ public class StructuredAiService : IStructuredAiService
             var parsed = Deserialize<T>(first.Response.Content);
             if (parsed is not null)
                 return Success(parsed, first.Response);
-            _logger.LogWarning("json_object 模式解析失败或输出被截断，降级 prompt 引导。raw={Raw}", Truncate(first.Response.Content, 200));
+            _logger.LogWarning("json_object 模式解析失败或输出被截断，降级 prompt 引导。raw={Raw}", LogPrivacy.Content(Truncate(first.Response.Content, 200)));
         }
 
         // 鉴权、超时、网络错误和 5xx 无法通过取消 JSON mode 修复，禁止再次生成。

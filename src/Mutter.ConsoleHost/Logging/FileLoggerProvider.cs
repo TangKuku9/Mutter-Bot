@@ -11,46 +11,90 @@ namespace Mutter.ConsoleHost.Logging;
 /// </summary>
 public sealed class FileLoggerProvider : ILoggerProvider
 {
-    private readonly StreamWriter _writer;
+    private readonly string _path;
+    private readonly long _maxBytes;
+    private readonly int _days;
     private readonly object _lock = new();
     private readonly LiveLogBus? _liveLogBus;
+    private StreamWriter? _writer;
+    private DateTime _day;
+    private bool _disposed;
 
-    public FileLoggerProvider(string filePath, LiveLogBus? liveLogBus = null)
+    public FileLoggerProvider(string filePath, LiveLogBus? liveLogBus = null, int maxFileMb = 16, int retentionDays = 14)
     {
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-
-        _writer = new StreamWriter(
-            new FileStream(filePath, FileMode.Append, FileAccess.Write, FileShare.Read))
-        {
-            AutoFlush = true
-        };
+        _path = Path.GetFullPath(filePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        _maxBytes = Math.Clamp(maxFileMb, 1, 1024) * 1024L * 1024;
+        _days = Math.Clamp(retentionDays, 1, 365);
         _liveLogBus = liveLogBus;
+        _day = File.Exists(_path) ? File.GetLastWriteTime(_path).Date : DateTime.Today;
+        _writer = Open();
+        Cleanup();
     }
 
-    public ILogger CreateLogger(string categoryName) => new FileLogger(categoryName, _writer, _lock, _liveLogBus);
+    private StreamWriter Open() => new(new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.Read))
+        { AutoFlush = true };
+
+    private void Cleanup()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-_days);
+            var prefix = Path.GetFileName(_path) + ".";
+            foreach (var file in new DirectoryInfo(Path.GetDirectoryName(_path)!).EnumerateFiles(prefix + "*"))
+            {
+                if (!file.Name.StartsWith(prefix, StringComparison.Ordinal) || file.LastWriteTimeUtc >= cutoff
+                    || !DateTime.TryParseExact(file.Name[prefix.Length..],
+                    "yyyyMMdd-HHmmss-fffffff", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out _)) continue;
+                try { file.Delete(); } catch (IOException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void Write(string message)
+    {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            try
+            {
+                _writer ??= Open();
+                var today = DateTime.Today;
+                if (_day != today || _writer.BaseStream.Length >= _maxBytes)
+                {
+                    _writer.Dispose();
+                    _writer = null;
+                    try
+                    {
+                        File.Move(_path, _path + "." + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff",
+                            System.Globalization.CultureInfo.InvariantCulture));
+                        _day = today;
+                        Cleanup();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    _writer = Open();
+                }
+                _writer.WriteLine(message);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    public ILogger CreateLogger(string categoryName) => new FileLogger(categoryName, this);
 
     public void Dispose()
     {
-        lock (_lock) _writer.Dispose();
+        lock (_lock)
+        {
+            _disposed = true;
+            _writer?.Dispose();
+        }
     }
 
-    private sealed class FileLogger : ILogger
+    private sealed class FileLogger(string categoryName, FileLoggerProvider owner) : ILogger
     {
-        private readonly string _categoryName;
-        private readonly StreamWriter _writer;
-        private readonly object _lock;
-        private readonly LiveLogBus? _liveLogBus;
-
-        public FileLogger(string categoryName, StreamWriter writer, object @lock, LiveLogBus? liveLogBus)
-        {
-            _categoryName = categoryName;
-            _writer = writer;
-            _lock = @lock;
-            _liveLogBus = liveLogBus;
-        }
-
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Debug;
 
@@ -60,9 +104,9 @@ public sealed class FileLoggerProvider : ILoggerProvider
         {
             if (!IsEnabled(logLevel)) return;
 
-            var shortCat = _categoryName.Length > 40
-                ? _categoryName[..37] + "..."
-                : _categoryName;
+            var shortCat = categoryName.Length > 40
+                ? categoryName[..37] + "..."
+                : categoryName;
             var now = DateTime.Now;
             var levelStr = logLevel.ToString();
             var messageText = formatter(state, exception);
@@ -71,17 +115,13 @@ public sealed class FileLoggerProvider : ILoggerProvider
             if (exception != null)
                 msg += Environment.NewLine + exception;
 
-            lock (_lock)
-            {
-                try { _writer.WriteLine(msg); }
-                catch { }
-            }
+            owner.Write(msg);
 
-            if (_liveLogBus is not null)
+            if (owner._liveLogBus is not null)
             {
                 try
                 {
-                    _liveLogBus.Emit(new LogEntry
+                    owner._liveLogBus.Emit(new LogEntry
                     {
                         Timestamp = now,
                         Level = levelStr,

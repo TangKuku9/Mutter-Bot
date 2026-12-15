@@ -70,7 +70,10 @@ public sealed class HostedServiceManager
 
         // 文件日志 + 实时推送
         var logFilePath = Path.Combine(AppContext.BaseDirectory, "logs", "bot.log");
-        builder.Logging.AddProvider(new FileLoggerProvider(logFilePath, _liveLogBus));
+        var logs = builder.Configuration.GetSection("Mutter:Logs");
+        Mutter.Core.Services.LogPrivacy.IncludeContent = logs.GetValue<bool>("IncludeContent");
+        builder.Logging.AddProvider(new FileLoggerProvider(logFilePath, _liveLogBus,
+            logs.GetValue("MaxFileMb", 16), logs.GetValue("RetentionDays", 14)));
 
         // 统一注册所有层的服务
         builder.Services.AddCoreServices();

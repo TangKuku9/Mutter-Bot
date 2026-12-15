@@ -335,6 +335,8 @@ dotnet run --project src/Mutter.ConsoleHost
 
 ---
 
+控制台宿主默认在跨日或日志达到 16 MiB 后，于下一次写入时归档。启动和归档时清理超过 14 天的日志归档。可在 [配置示例](src/Mutter.Web/appsettings.example.json) 的 `Mutter.Logs` 下调整 `MaxFileMb` 和 `RetentionDays`。默认隐藏检索词、择机回复正文和部分模型原始输出片段。仅在排查问题时临时开启 `IncludeContent`，修改配置后重启。此开关不改变数据库中的聊天记录和决策记录。
+
 ## 管理面板开发 (Web Panel)
 
 在对前端界面进行修改或调试时，可启动 Vite 开发服务器实现热更新（HMR）：

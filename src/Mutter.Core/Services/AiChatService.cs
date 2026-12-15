@@ -399,7 +399,7 @@ public class AiChatService : IAiChatService
                 // 鉴权失败、超时、熔断、异常等都按同一策略处理；回复优先于检索。
                 _logger.LogInformation(
                     "外搜未命中 kind={Kind} reason={Reason} fallback={Fallback}",
-                    failure.Kind, Truncate(failure.Reason, 120), config.ExternalSearch.FallbackToBuiltin);
+                    failure.Kind, LogPrivacy.Content(Truncate(failure.Reason, 120)), config.ExternalSearch.FallbackToBuiltin);
                 return (null, false);
             }
         }
@@ -438,7 +438,7 @@ public class AiChatService : IAiChatService
 
         _logger.LogInformation(
             "外搜注入完成 hits={Hits} query={Query} cached={Cached}",
-            outcome.Hits.Count, Truncate(query, 80), outcome.ServedFromCache);
+            outcome.Hits.Count, LogPrivacy.Content(Truncate(query, 80)), outcome.ServedFromCache);
 
         try
         {
@@ -549,7 +549,7 @@ public class AiChatService : IAiChatService
         if (parsed is null)
         {
             _logger.LogWarning("两段式第一步没有给出可用检索词，回退不检索 raw={Raw}",
-                Truncate(described.Content, 200));
+                LogPrivacy.Content(Truncate(described.Content, 200)));
             return await SendSingleAsync(request, config, AiSearchStrategy.CompatNoSearch, ct);
         }
 
@@ -573,7 +573,7 @@ public class AiChatService : IAiChatService
         {
             _logger.LogInformation(
                 "两段式联网：query={Query} url={Url} shape={Shape}",
-                Truncate(parsed.Value.Query, 80), config.ApiBaseUrl, strategy.Shape);
+                LogPrivacy.Content(Truncate(parsed.Value.Query, 80)), config.ApiBaseUrl, strategy.Shape);
             return await SendWithBuiltinSearchAsync(stage2, config, strategy, ct);
         }
         catch (AiRequestException ex) when (ex.IsDeterministicRejection && !ct.IsCancellationRequested)
