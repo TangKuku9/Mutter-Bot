@@ -225,6 +225,8 @@ public class AiChatService : IAiChatService
     private async Task<AiChatResponse> SendAsync(
         AiChatRequest request, AiConfig config, CancellationToken ct)
     {
+        if (request.Search == AiSearchIntent.Inherit && WebSearchTrigger.OptedOut(request.SearchText))
+            request = request with { Search = AiSearchIntent.Off };
         // 外搜路线优先：预检索 + 注入资料 + 关闭内建搜索。
         // 不挑服务商（任何 OpenAI 兼容端点都吃纯文本注入），也不依赖图文+搜索单请求能力。
         var (externalApplied, suppressBuiltin) = await TrySendWithExternalSearchAsync(request, config, ct);

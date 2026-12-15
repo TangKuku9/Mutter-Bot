@@ -1049,9 +1049,12 @@ var (_, openFail) = await boomSvc.SearchAsync(extCfg, "会失败的 检索词");
 Check(boomProvider.Calls == 3 && openFail is { Kind: WebSearchFailureKind.Transient }
       && openFail.Reason.Contains("熔断"),
     "连续 3 次失败后熔断打开：第 4 次快速失败，不再打 Provider");
+var switched = extCfg with { ExternalSearch = extCfg.ExternalSearch with { BaseUrl = "https://other.test/" } };
+await boomSvc.SearchAsync(switched, "切换连接");
+Check(boomProvider.Calls == 4, "旧地址熔断不影响新地址");
 boomClock.Advance(ExternalSearchService.BreakerCooldown);
 var (_, healedFail) = await boomSvc.SearchAsync(extCfg, "会失败的 检索词");
-Check(boomProvider.Calls == 4 && healedFail is not null,
+Check(boomProvider.Calls == 5 && healedFail is not null,
     "熔断冷却结束后恢复放行（本例仍失败，失败计数重新累积）");
 
 var flakyProvider = new FakeSearchProvider("searxng", q => q.Contains("会好")
@@ -1161,6 +1164,9 @@ var runtimeHits = new[]
     new WebSearchHit { Title = "结果一", Url = "https://example.com/1", Snippet = "摘要" }
 };
 
+Check(new[] { "今天好累", "我最近睡得很差", "你怎么还没睡呢？" }.All(text =>
+    !WebSearchTrigger.ShouldSearch(text, false, WebSearchTrigger.Mode.Auto)), "闲聊时间词和问号不触发外搜");
+Check(WebSearchTrigger.ExtractQuery("https://example.org/docs") == "https://example.org/docs", "保留网址协议");
 // 1) Force + 显式检索词（择机 Phase 2 / 两段式第二阶段的调用形状）
 var forceExecutor = new ExternalSearchCaptureExecutor();
 var forceProvider = new FakeSearchProvider("searxng",

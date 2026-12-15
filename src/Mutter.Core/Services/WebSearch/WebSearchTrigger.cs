@@ -20,18 +20,17 @@ public static partial class WebSearchTrigger
     /// <summary>时效/事实类关键词。命中即视为有检索价值。</summary>
     private static readonly string[] TimelyKeywords =
     [
-        "新闻", "热搜", "今天", "今天早上", "今晚", "昨天", "明天", "本周", "这周", "周末",
-        "上周", "下周", "最近", "最新", "刚刚", "现在", "目前", "今年", "去年", "今年内",
+        "新闻", "热搜", "最新", "实时",
         "比分", "赛程", "战绩", "排名", "榜单", "冠军", "夺冠", "转会", "选秀",
         "天气", "气温", "下雨", "台风", "降温", "供暖", "停水", "停电",
         "价格", "股价", "汇率", "发布", "上线", "开服", "开票", "发售", "发售日",
-        "疫情", "政策", "新规", "公告", "通知", "版本", "补丁", "更新",
-        "election", "news", "today", "latest", "weather", "price", "release"
+        "疫情", "政策", "新规", "公告", "版本", "补丁",
+        "election", "news", "latest", "weather", "price", "release"
     ];
 
     /// <summary>疑问句式词。问事实类问题时检索收益最高。</summary>
     private static readonly string[] QuestionKeywords =
-        ["吗", "呢", "多少", "几", "什么", "怎么", "为什么", "哪些", "是谁", "何时", "查", "搜", "?", "？"];
+        ["多少", "哪些", "是谁", "是什么", "为什么", "何时", "什么时候", "在哪里", "哪一年", "如何", "怎么样"];
 
     [GeneratedRegex(@"https?://[^\s，。,、）)\]]+", RegexOptions.CultureInvariant)]
     private static partial Regex UrlRegex();
@@ -41,6 +40,9 @@ public static partial class WebSearchTrigger
 
     [GeneratedRegex(@"(?:搜图|找图|搜.*图片|找.*图片|配图|带图|什么样|search.*images?|find.*images?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImageQueryRegex();
+
+    internal static bool OptedOut(string text) => text.Contains("别搜") || text.Contains("不要搜")
+        || text.Contains("不要联网") || text.Contains("别联网") || text.Contains("不用联网");
 
     internal static bool IsImageQuery(string text) => ImageQueryRegex().IsMatch(text);
 
@@ -54,12 +56,14 @@ public static partial class WebSearchTrigger
         if (mode == Mode.Off) return false;
         if (mode == Mode.Always) return true;
 
-        if (hasImages) return true;
-        if (string.IsNullOrWhiteSpace(text)) return false;
-
+        if (string.IsNullOrWhiteSpace(text)) return hasImages;
         var trimmed = text.Trim();
+        if (OptedOut(trimmed)) return false;
+        if (hasImages) return true;
         if (UrlRegex().IsMatch(trimmed)) return true;
-        if (DateRegex().IsMatch(trimmed)) return true;
+        if (trimmed.Contains("查一下") || trimmed.Contains("搜一下") || trimmed.Contains("帮我查")
+            || trimmed.Contains("帮我搜") || trimmed.Contains("联网查")) return true;
+        if (DateRegex().IsMatch(trimmed) && trimmed.IndexOfAny(['?', '？', '吗', '什', '几']) >= 0) return true;
 
         foreach (var keyword in TimelyKeywords)
         {
@@ -68,7 +72,7 @@ public static partial class WebSearchTrigger
 
         // 疑问词命中 + 文本有实质长度（太短的疑问通常是寒暄）才触发
         var isQuestion = QuestionKeywords.Any(k => trimmed.Contains(k, StringComparison.Ordinal));
-        return isQuestion && trimmed.Length >= 8;
+        return isQuestion && trimmed.Length >= 8 && trimmed.IndexOfAny(['我', '你', '咱']) < 0;
     }
 
     /// <summary>
@@ -81,7 +85,7 @@ public static partial class WebSearchTrigger
 
         var normalized = Regex.Replace(text.Trim(), @"\s+", " ");
         // 去掉常见“@机器人”类前缀残留与称呼
-        normalized = Regex.Replace(normalized, @"^@?[^\s:：]{1,24}[:：]\s*", string.Empty);
+        normalized = Regex.Replace(normalized, @"^(?:@[^\s:：]{1,24}|\[[^\]\r\n]{1,64}\])[:：]\s*", string.Empty);
         return normalized.Length <= maxLength ? normalized : normalized[..maxLength];
     }
 }

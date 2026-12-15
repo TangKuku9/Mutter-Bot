@@ -78,7 +78,7 @@ public sealed class ExternalSearchService
         var startedAt = _clock.GetUtcNow();
         CleanupExpiredEntries(startedAt);
         var key = CacheKey(normalized, query);
-        if (IsBreakerOpen(normalized.Provider)
+        if (IsBreakerOpen(ConnectionKey(normalized))
             && (!_cache.TryGetValue(key, out var cachedBefore)
                 || !cachedBefore.Task.IsValueCreated
                 || !cachedBefore.Task.Value.IsCompletedSuccessfully
@@ -158,12 +158,12 @@ public sealed class ExternalSearchService
             _logger.LogInformation(
                 "外搜完成 provider={Provider} hits={Hits} elapsedMs={Elapsed} query={Query}",
                 provider.Id, result.Hits.Count, (long)elapsed.TotalMilliseconds, LogPrivacy.Content(Truncate(query, 80)));
-            RecordSuccess(provider.Id);
+            RecordSuccess(ConnectionKey(config));
             return result;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            RecordFailure(provider.Id, ex);
+            RecordFailure(ConnectionKey(config), provider.Id);
             // 失败要抛给 SearchAsync 的缓存入口，让同一 query 的并发等待者都能感知失败
             throw;
         }
@@ -175,8 +175,13 @@ public sealed class ExternalSearchService
     /// <summary>按 id 解析 Provider（探测/自检用；未知 id 返回 null）。</summary>
     public IWebSearchProvider? ResolveProvider(string providerId) => Route(providerId);
 
-    private string CacheKey(ExternalSearchConfig config, string query) =>
-        $"{config.Provider}|{config.BaseUrl.TrimEnd('/')}|{config.MaxResults}|{config.IncludeReplyImages}|{query.Trim().ToUpperInvariant()}";
+    // 地址或凭据改变后，旧连接的缓存和熔断状态均不再适用。
+    private static string ConnectionKey(ExternalSearchConfig config) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{config.Provider}\n{config.BaseUrl}\n{config.ApiKey}")));
+
+    private static string CacheKey(ExternalSearchConfig config, string query) =>
+        $"{ConnectionKey(config)}|{config.MaxResults}|{config.IncludeReplyImages}|{query.Trim().ToUpperInvariant()}";
 
     private bool IsBreakerOpen(string providerId)
     {
@@ -220,11 +225,11 @@ public sealed class ExternalSearchService
         }
     }
 
-    private void RecordFailure(string providerId, Exception ex)
+    private void RecordFailure(string key, string providerId)
     {
         lock (_sync)
         {
-            var state = _breaker.GetOrAdd(providerId, _ => new ProviderState());
+            var state = _breaker.GetOrAdd(key, _ => new ProviderState());
             state.ConsecutiveFailures++;
             if (state.ConsecutiveFailures >= BreakerThreshold && !state.Tripped)
             {
