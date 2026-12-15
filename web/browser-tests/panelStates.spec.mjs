@@ -8,6 +8,7 @@ test('私聊开关保存成功才更新，失败回弹且同行在途禁止并�
   await page.route('**/hub/**', route => route.fulfill({ status: 503, body: '' }))
   await page.route('**/api/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname, method = request.method()
+    if (path === '/api/groups/private-policy') return route.fulfill({ json: { allowListOnly: false } })
     if (path === '/api/groups/private-chats' && method === 'GET') {
       return route.fulfill({ json: [{ userId: 'user-a', nickname: '成员甲', isEnabled: false, isAdmin: false }] })
     }

@@ -157,6 +157,24 @@ public class GroupsController : ControllerBase
         return Ok(result);
     }
 
+    public sealed record PrivatePolicyDto(bool AllowListOnly);
+
+    [HttpGet("private-policy")]
+    public async Task<IActionResult> GetPrivatePolicy(CancellationToken ct) =>
+        Ok(new PrivatePolicyDto(await _db.PrivateChatPolicies.AnyAsync(p => p.AllowListOnly, ct)));
+
+    [HttpPut("private-policy")]
+    public async Task<IActionResult> SavePrivatePolicy(PrivatePolicyDto dto, CancellationToken ct)
+    {
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var policy = await _db.PrivateChatPolicies.FindAsync([1], ct)
+            ?? _db.PrivateChatPolicies.Add(new PrivateChatPolicy { Id = 1 }).Entity;
+        policy.AllowListOnly = dto.AllowListOnly;
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Ok(dto);
+    }
+
     public class PrivateChatConfigDto
     {
         public bool IsEnabled { get; set; }

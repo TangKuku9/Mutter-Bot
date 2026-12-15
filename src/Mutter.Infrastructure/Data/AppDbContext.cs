@@ -14,6 +14,7 @@ public class AppDbContext : DbContext
     {
         _logger = logger;
     }
+    public DbSet<PrivateChatPolicy> PrivateChatPolicies => Set<PrivateChatPolicy>();
     public IQueryable<KnownGroupEntity> DisplayGroups =>
         from g in KnownGroups.AsNoTracking()
         join qq in QqGroups on g.GroupOpenId equals qq.Id into states
@@ -833,6 +834,10 @@ public class AppDbContext : DbContext
 
         await EnsureGroupStickerSchemaAsync(ct);
         await Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "PrivateChatPolicies" (
+                "Id" INTEGER NOT NULL PRIMARY KEY,
+                "AllowListOnly" INTEGER NOT NULL DEFAULT 0
+            );
             CREATE TABLE IF NOT EXISTS "QqReplySettings" (
                 "Id" INTEGER NOT NULL PRIMARY KEY,
                 "SettingsJson" TEXT NOT NULL

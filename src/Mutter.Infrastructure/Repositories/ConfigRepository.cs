@@ -285,8 +285,7 @@ public class ConfigRepository : IConfigRepository
     {
         var entity = await _dbContext.PrivateChatConfigs
             .FirstOrDefaultAsync(p => p.UserId == userId, ct);
-        // 无记录时默认启用（全新数据库兜底；用户可通过 /private off 显式关闭）
-        return entity?.IsEnabled ?? true;
+        return entity?.IsEnabled ?? !await _dbContext.PrivateChatPolicies.AnyAsync(p => p.AllowListOnly, ct);
     }
 
     /// <summary>

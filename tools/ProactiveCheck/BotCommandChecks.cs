@@ -86,6 +86,13 @@ internal static partial class RuntimeChecks
         Require(replies["current"].Content.Contains("catgirl") && replies["current"].Content.Contains("本群设置"),
             "persona status reports the effective persona and origin");
         var group = await verification.ServiceProvider.GetRequiredService<IConfigRepository>().GetGroupConfigAsync("GROUP");
+        var admin = new Mutter.Web.Controllers.GroupsController(verification.ServiceProvider.GetRequiredService<AppDbContext>());
+        var repository = verification.ServiceProvider.GetRequiredService<IConfigRepository>();
+        await admin.SavePrivatePolicy(new(true), default);
+        Require(!await repository.IsPrivateChatEnabledAsync("STRANGER") && await repository.IsPrivateChatEnabledAsync("OPERATOR"),
+            "strict allowlist excludes unknown users and retains enabled operators");
+        await admin.SavePrivatePolicy(new(false), default);
+        Require(await repository.IsPrivateChatEnabledAsync("STRANGER"), "open mode restored");
         Require(group is
             {
                 IsEnabled: true, TriggerMode: 2, AiProactiveEnabled: false, ActiveCharacter: "catgirl",

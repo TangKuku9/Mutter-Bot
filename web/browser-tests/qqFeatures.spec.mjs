@@ -125,3 +125,19 @@ test('没有备注时按 QQ 群名查找', async ({ page }) => {
   await page.getByPlaceholder('查找群聊').fill('测试群名')
   await expect(page.locator('.group-button').filter({ hasText: '测试群名' })).toHaveCount(1)
 })
+
+test('严格白名单须确认才生效', async ({ page }) => {
+  await fixture(page)
+  let strict = false
+  await page.route('**/api/groups/private-policy', r => {
+    if (r.request().method() === 'PUT') strict = r.request().postDataJSON().allowListOnly
+    return r.fulfill({ json: { allowListOnly: strict } })
+  })
+  await page.goto('/#/private-chats')
+  await page.getByText('仅允许白名单').click()
+  await expect(page.getByText('切换私聊权限')).toBeVisible()
+  expect(strict).toBe(false)
+  await page.locator('.el-message-box__btns .el-button--primary').click()
+  await expect(page.getByText('仅响应列表中已启用的用户。')).toBeVisible()
+  expect(strict).toBe(true)
+})

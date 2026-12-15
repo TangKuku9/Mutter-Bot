@@ -1,8 +1,14 @@
 namespace Mutter.Infrastructure.Entities;
 
 /// <summary>
-/// 私聊白名单配置：仅记录在案且启用的用户才会被响应
+/// 严格模式仅响应已启用的用户，未配置策略时沿用原有开放模式。
 /// </summary>
+public sealed class PrivateChatPolicy
+{
+    public int Id { get; set; }
+    public bool AllowListOnly { get; set; }
+}
+
 public class PrivateChatConfigEntity
 {
     public string UserId { get; set; } = string.Empty;

@@ -2,7 +2,7 @@
   <el-card shadow="never">
     <template #header>
       <div class="card-head">
-        <b>私聊白名单</b>
+        <b>私聊权限</b>
         <div class="chat-actions">
           <QqReplySettings />
           <el-popconfirm title="向所有私聊用户的菜单添加新对话、搜索和帮助？现有菜单项会保留。" width="280" @confirm="publishMenu">
@@ -14,8 +14,12 @@
       </div>
     </template>
 
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
-      title="未配置的用户默认允许私聊。关闭响应可停用指定用户的私聊，管理员可以使用管理指令。" />
+    <div class="chat-actions" style="margin-bottom:12px">
+      <el-switch :model-value="allowListOnly" :loading="policyBusy" :disabled="!policyLoaded"
+        active-text="仅允许白名单" @change="setPolicy" />
+      <span v-if="policyLoaded">{{ allowListOnly ? '仅响应列表中已启用的用户。' : '未配置的用户默认允许私聊。移除用户会恢复默认权限。' }}</span>
+      <span v-else>正在确认访问策略，读取失败时请刷新。</span>
+    </div>
 
     <QqFeedback />
     <el-table :data="list" v-loading="loading" stripe>
@@ -44,16 +48,16 @@
       <el-table-column label="操作" width="170">
         <template #default="{ row }">
           <el-button size="small" :loading="isToggling(row.userId)" @click="syncUser(row)">同步资料</el-button>
-          <el-popconfirm :title="`确定移除 ${row.nickname || row.userId}？`" @confirm="remove(row)">
+          <el-popconfirm :title="`确定移除 ${row.nickname || row.userId}？移除后${allowListOnly ? '禁止' : '允许'}私聊。`" @confirm="remove(row)">
             <template #reference>
-              <el-button size="small" type="danger" plain>移除</el-button>
+              <el-button size="small" type="danger" :disabled="!policyLoaded || policyBusy" plain>移除</el-button>
             </template>
           </el-popconfirm>
         </template>
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="dialog" title="添加白名单用户" width="460px">
+    <el-dialog v-model="dialog" title="添加私聊用户" width="460px">
       <el-form label-width="90px">
         <el-form-item label="用户 OpenId">
           <el-input v-model="newId" placeholder="从聊天记录中复制用户的 OpenId" />
@@ -72,7 +76,7 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import QqReplySettings from '../components/QqReplySettings.vue'
 import QqFeedback from '../components/QqFeedback.vue'
@@ -99,11 +103,27 @@ const newAdmin = ref(false)
 const togglingIds = ref(new Set())
 const isToggling = (userId) => togglingIds.value.has(userId)
 
+const allowListOnly = ref(false), policyBusy = ref(false), policyLoaded = ref(false)
+async function setPolicy(value) {
+  if (policyBusy.value || !policyLoaded.value) return
+  policyBusy.value = true
+  try {
+    await ElMessageBox.confirm(value ? '未列入名单的用户将无法私聊，确定开启？' : '未列入名单的用户将可以私聊，确定关闭？', '切换私聊权限')
+    const { data } = await api.put('/groups/private-policy', { allowListOnly: value })
+    allowListOnly.value = data.allowListOnly
+  } catch { /* 已取消或由 API 提示 */ } finally { policyBusy.value = false }
+}
+
 const load = async () => {
+  if (policyBusy.value || loading.value) return
+  policyLoaded.value = false
   loading.value = true
   try {
     const { data } = await api.get('/groups/private-chats')
     list.value = data
+    const policy = (await api.get('/groups/private-policy')).data
+    allowListOnly.value = !!policy.allowListOnly
+    policyLoaded.value = typeof policy.allowListOnly === 'boolean'
   } finally { loading.value = false }
 }
 

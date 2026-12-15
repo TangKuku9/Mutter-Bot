@@ -8,7 +8,7 @@
 2. 打开管理面板的「群管理 → QQ 能力」，点「从 QQ 同步」读取群名、人数和机器人权限。本地备注保留。机器人会按群保存后续权限变化。关闭 QQ 主动推送会阻止主动发送，普通提问仍可被动回复。
 3. 填写群规，点「保存公告设置」，再用「预览已保存的公告」或群内 `/notice` 查看。需要问答时勾选「按需读取」并保存，再 @Mutter 问“本周活动几点？”或“新成员有什么要求？”。
 4. 需要 QQ 客户端的快捷入口时，点「发布到本群」并确认。Mutter 在该群创建或更新自己的六条指令，包括群状态、搜索、当前人设、公告、记忆状态和群摘要。群摘要仍由服务端校验管理员身份。
-5. 在「私聊白名单」可以同步昵称和头像。「发布 QQ 菜单」对所有私聊用户生效，合并已有菜单与新对话、联网搜索、帮助入口。已有项目过多时会停止发布。搜索需要在 `/search` 后填写问题。
+5. 在「私聊管理」可以同步昵称和头像。「发布 QQ 菜单」对所有私聊用户生效，合并已有菜单与新对话、联网搜索、帮助入口。已有项目过多时会停止发布。搜索需要在 `/search` 后填写问题。
 
 群信息、群内状态、公告接口可能分别需要 QQ 白名单。返回 `11253` 时相应查询不可用，其他已取得的状态仍可查看。[群内状态](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_bot_state.get.html) · [群公告](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_announces.get.html) · [群指令面板](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_panels.post.html) · [私聊菜单](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_menu.put.html)
 
@@ -25,7 +25,9 @@
 
 ## 私聊、图文和按钮
 
-在「群管理」或「私聊白名单」顶部打开「QQ 回复设置」。两个入口共用同一套全局设置。保存后，以下八项写入数据库并优先于配置文件。除「订阅互动事件」需要重启 Mutter 外，其余设置对后续回复立即生效。保存不会发布 QQ 菜单或群指令面板。
+「私聊管理」中的「仅允许白名单」默认关闭，未配置的用户可以私聊。开启前请先添加并启用需要保留的用户。开启后，只有列表中已启用的用户可以私聊。移除用户会恢复当前的默认权限。如需始终拒绝某人，请将该用户设为禁用。
+
+在「群管理」或「私聊管理」顶部打开「QQ 回复设置」。两个入口共用同一套全局设置。保存后，以下八项写入数据库并优先于配置文件。除「订阅互动事件」需要重启 Mutter 外，其余设置对后续回复立即生效。保存不会发布 QQ 菜单或群指令面板。
 
 「恢复配置文件」会清除这八项面板设置，并恢复服务启动时读取的值。配置键见 [示例设置](../src/Mutter.Web/appsettings.example.json) 的 `Mutter.RichUi`。配置文件中的群白名单和其他限制继续生效。「群管理 → QQ Markdown」单独指定的群发送范围优先于此处的默认 Markdown 设置。
 
@@ -42,7 +44,7 @@
 
 私聊输入提示和流式发送分别受自己的开关控制。富消息总开关 `Enabled` 默认关闭。使用按钮时需要开启 `Enabled` 和 `Markdown`，并检查 `GroupAllowList`。群 Markdown 也可通过面板单独配置。平台明确拒绝特定格式时尝试兼容格式，发送结果不明时停止重发，避免重复回复。
 
-在「QQ 能力」和「私聊白名单」可分别查看群与私聊的赞踩汇总及最近 20 条收到反馈的消息。重复投票只保留当前选择，取消后从统计中移除。私聊的“清空会话”与 `/new` 都从下一轮开始使用新上下文，历史记录仍保留。实际可用入口取决于 QQ 客户端和账号权限。
+在「QQ 能力」和「私聊管理」可分别查看群与私聊的赞踩汇总及最近 20 条收到反馈的消息。重复投票只保留当前选择，取消后从统计中移除。私聊的“清空会话”与 `/new` 都从下一轮开始使用新上下文，历史记录仍保留。实际可用入口取决于 QQ 客户端和账号权限。
 
 [互动事件](https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/interaction_create.html) · [私聊流式消息](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_users_user_openid_stream_messages.post.html) · [消息时效](https://bot.q.qq.com/wiki/develop/api-v2/server-inter/message/overview.html)
 
