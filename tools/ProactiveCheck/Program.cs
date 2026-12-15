@@ -1167,6 +1167,16 @@ var runtimeHits = new[]
 Check(new[] { "今天好累", "我最近睡得很差", "你怎么还没睡呢？" }.All(text =>
     !WebSearchTrigger.ShouldSearch(text, false, WebSearchTrigger.Mode.Auto)), "闲聊时间词和问号不触发外搜");
 Check(WebSearchTrigger.ExtractQuery("https://example.org/docs") == "https://example.org/docs", "保留网址协议");
+var imageBudget = new ExternalSearchCaptureExecutor((req, _) => new AiChatResponse
+    { Content = "图片描述：老建筑\n检索词：老建筑修复" });
+var lots = new FakeSearchProvider("searxng", _ => Task.FromResult(new WebSearchOutcome
+    { Hits = Enumerable.Repeat(runtimeHits[0] with { Snippet = new string('字', 350) }, 4).ToArray() }));
+var small = RuntimeConfig(RuntimeSearx()) with { MaxInputTokens = 5120 };
+await NewExtChat(imageBudget, lots).ChatReplyAsync(AiConfig.DefaultSystemPrompt,
+    [("user", "原图是否需要修复？")], new[] { "https://example.test/image" }, small, true);
+var fit = AiRequestBudget.Fit(imageBudget.Last!, small);
+Check(fit.HasImages && fit.Messages.Any(m => m.Text.Contains("原图是否需要修复"))
+    && fit.LastUserText.Contains("【检索资料】"), "外搜小窗口保留问题和图片，优先压缩检索资料");
 // 1) Force + 显式检索词（择机 Phase 2 / 两段式第二阶段的调用形状）
 var forceExecutor = new ExternalSearchCaptureExecutor();
 var forceProvider = new FakeSearchProvider("searxng",

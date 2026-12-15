@@ -421,22 +421,29 @@ public class AiChatService : IAiChatService
             // 设计约定：HTTP 成功但 0 条结果 = 无资料，不再打一次内建搜索。
             return (null, true);
         }
+        // 先为本轮提问和原图留足空间，再加入检索资料。历史由执行器优先裁剪。
+        var suffix = ExternalSearchInjector.SystemPromptSuffix;
+        if (request.FormatSearchReply) suffix += SearchReplyMarkdown.PromptSuffix;
+        var question = request.Messages.LastOrDefault(m => m.Role == "user");
+        if (question is null) return (null, true);
+        var room = AiRequestBudget.InputBudget(config.MaxTokens, config.ContextWindowTokens, config.MaxInputTokens)
+            - AiRequestBudget.Estimate(new AiChatRequest(request.SystemPrompt + suffix, [question], request.ResponseFormat)) - 8;
+        if (room < Math.Min(120, injection.Length)) return (null, true);
+        if (injection.Length > room) injection = GroupMessageQuote.Clip(injection, room);
         var messages = ExternalSearchInjector.AppendToMessages(request.Messages, injection);
-        if (!string.IsNullOrWhiteSpace(imageContext?.Caption))
+        if (!string.IsNullOrWhiteSpace(imageContext?.Caption) && room - injection.Length >= imageContext.Value.Caption.Length + 24)
         {
             // 把已经确认的看图结论附在原用户消息后，避免模型重新猜图；原图仍保留。
             messages = messages.Select(m => ReferenceEquals(m, imageContext.Value.Message)
                 ? m with { Text = m.Text + "\n\n【图片已识别内容】\n" + imageContext.Value.Caption }
                 : m).ToList();
         }
-        var suffix = ExternalSearchInjector.SystemPromptSuffix;
-        if (request.FormatSearchReply) suffix += SearchReplyMarkdown.PromptSuffix;
         var injectedRequest = new AiChatRequest(
             request.SystemPrompt + suffix,
             messages,
             request.ResponseFormat,
             // 资料已经在请求里，模型侧不再需要搜索
-            AiSearchIntent.Off, IsGroupMention: request.IsGroupMention);
+            AiSearchIntent.Off, IsGroupMention: request.IsGroupMention) { RequiredTail = 2 };
 
         _logger.LogInformation(
             "外搜注入完成 hits={Hits} query={Query} cached={Cached}",

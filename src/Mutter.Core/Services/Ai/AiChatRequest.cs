@@ -41,6 +41,8 @@ public sealed record AiChatRequest(
     string? SearchInput = null,
     bool IsGroupMention = false)
 {
+    // 外搜资料在提问之后，预算不足时不能把原问题当成历史移除。
+    public int RequiredTail { get; init; } = 1;
     public bool HasImages => Messages.Any(m => m.Images.Count > 0);
 
     public string LastUserText =>

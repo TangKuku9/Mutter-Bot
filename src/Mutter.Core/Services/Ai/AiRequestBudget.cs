@@ -37,7 +37,7 @@ public static class AiRequestBudget
         var budget = InputBudget(config.MaxTokens, config.ContextWindowTokens, config.MaxInputTokens);
         var messages = request.Messages.ToList();
         var fitted = request with { Messages = messages };
-        while (messages.Count > 1 && Estimate(fitted) > budget)
+        while (messages.Count > Math.Max(1, request.RequiredTail) && Estimate(fitted) > budget)
             messages.RemoveAt(0);
         if (Estimate(fitted) > budget)
             throw new AiInputTooLargeException("当前消息、系统提示或图片超出模型输入预算，请缩短内容或减少图片。");
