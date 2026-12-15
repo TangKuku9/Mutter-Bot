@@ -126,12 +126,24 @@ public abstract class WebSearchProviderBase(HttpClient httpClient, ILogger logge
             var url = item.ValueKind == JsonValueKind.String ? item.GetString() : ReadString(item, urlField);
             var safeUrl = SearchReplyMarkdown.PublicUrl(url, httpsOnly: true);
             if (safeUrl is null || images.Any(image => image.Url == safeUrl)) continue;
-            images.Add(new WebSearchImage(safeUrl, sourceUrl ?? ReadString(item, sourceField),
-                int.TryParse(ReadString(item, "width"), out var width) ? width : 0,
-                int.TryParse(ReadString(item, "height"), out var height) ? height : 0));
+            images.Add(ReadImage(item, safeUrl, sourceUrl ?? ReadString(item, sourceField)));
             if (images.Count == 4) break;
         }
         return images;
+    }
+
+    protected static WebSearchImage ReadImage(JsonElement item, string url, string? source)
+    {
+        if (int.TryParse(ReadString(item, "width"), out var width) && width > 0
+            && int.TryParse(ReadString(item, "height"), out var height) && height > 0)
+            return new(url, source, width, height);
+
+        // SearXNG 的部分图片结果将宽高合并在 resolution 中。
+        var resolution = ReadString(item, "resolution").AsSpan();
+        var separator = resolution.IndexOfAny('x', 'X', '×');
+        return separator > 0 && int.TryParse(resolution[..separator], out width) && width > 0
+            && int.TryParse(resolution[(separator + 1)..], out height) && height > 0
+            ? new(url, source, width, height) : new(url, source);
     }
 }
 

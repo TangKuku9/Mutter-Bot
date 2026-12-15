@@ -446,6 +446,8 @@ public class AiChatService : IAiChatService
             if (request.FormatSearchReply && AiCallScope.Current is { } current) current.OnPartialAnswer = null;
             var response = await SendSingleAsync(injectedRequest, config, AiSearchStrategy.CompatNoSearch, ct);
             response.GroundedUrls = outcome.Hits.Select(hit => hit.Url).Distinct(StringComparer.Ordinal).ToArray();
+            if (image is not null && _groundedPreviewImages is not null)
+                image = await _groundedPreviewImages.WithDimensionsAsync(image, ct);
             if (request.FormatSearchReply
                 && SearchReplyMarkdown.Create(response, response.GroundedUrls, image) is { } formatted)
             {

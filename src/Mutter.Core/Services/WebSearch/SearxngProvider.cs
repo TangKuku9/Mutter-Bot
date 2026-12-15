@@ -45,7 +45,7 @@ public sealed class SearxngProvider(HttpClient httpClient, ILogger<SearxngProvid
                 if (config.IncludeReplyImages && images.Count < 4
                     && SearchReplyMarkdown.PublicUrl(ReadString(item, "img_src"), httpsOnly: true) is { } imageUrl
                     && images.All(image => image.Url != imageUrl))
-                    images.Add(new WebSearchImage(imageUrl, ReadString(item, "url")));
+                    images.Add(ReadImage(item, imageUrl, ReadString(item, "url")));
                 continue;
             }
             if (hits.Count < config.MaxResults && ParseHit(item) is { } hit)

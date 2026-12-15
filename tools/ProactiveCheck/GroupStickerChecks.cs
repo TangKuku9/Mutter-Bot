@@ -105,7 +105,7 @@ internal static partial class RuntimeChecks
         var wire = SendMessageRequest.From(env.Api.RichMessages.Single());
         Require(wire.MsgType == 2 && wire.MsgId == "sticker-reply"
             && wire.Markdown is { ForceVerifyImageResource: true } markdown
-            && markdown.Content.Contains("qqbot-media://image/v1/synthetic-sticker")
+            && markdown.Content.Contains("![群表情 #1px #1px](qqbot-media://image/v1/synthetic-sticker)")
             && !markdown.Content.Contains("mutter_sticker") && env.StickerMaterials.Hashes.SequenceEqual([hash]),
             "答复与表情使用一条被动 Markdown 消息");
 
@@ -549,7 +549,7 @@ internal static partial class RuntimeChecks
             Enabled = true, AllowActiveChannel = true, CooldownMinutes = 1, QuietStartHour = 0, QuietEndHour = 0
         }, ct);
 
-        var file = TestStickerPng(80, 80);
+        var file = TestStickerPng(400, 300);
         const string searchResult = """
             {"results":[],"images":["https://127.0.0.1/ignore.png","https://images.example.org/redirect.png",
              "https://images.example.org/sticker.png"]}
@@ -591,7 +591,7 @@ internal static partial class RuntimeChecks
         var passive = SendMessageRequest.From(env.Api.RichMessages.Single());
         Require(passive.MsgId == "online-at" && passive.MsgType == 2
             && passive.Markdown is { ForceVerifyImageResource: true } markdown
-            && markdown.Content.Contains("![网络表情") && markdown.Content.Contains("qqbot-media://image/v1/synthetic-sticker")
+            && markdown.Content.Contains("![网络表情 #160px #120px](qqbot-media://image/v1/synthetic-sticker)")
             && env.StickerMaterials.Hashes.SequenceEqual([Convert.ToHexStringLower(SHA256.HashData(file))])
             && !Directory.Exists(env.StickerDirectory) && await db.StickerAssets.CountAsync(ct) == 0
             && await db.ChatMessages.AnyAsync(row => row.IsBotMessage && row.HasImage, ct),
@@ -610,7 +610,9 @@ internal static partial class RuntimeChecks
         Require(env.SearchHttp.Requests.Count == 1 && env.Api.ActiveCalls == 0, "无正文的择机判定不搜索也不发图");
         env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("""{"line":"值得庆祝一下！","sticker_query":"庆祝猫"}"""));
         await workflow.RunAsync(Window("online-line"), ct);
-        Require(env.SearchHttp.Requests.Count == 2 && env.Api.RichMessages.Last() is { IsActive: true, ForceVerifyImageResource: true },
+        Require(env.SearchHttp.Requests.Count == 2 && env.Api.RichMessages.Last() is
+            { IsActive: true, ForceVerifyImageResource: true, MarkdownText: { } activeMarkdown }
+            && activeMarkdown.Contains("![网络表情 #160px #120px]"),
             "择机正常取得发言资格后可从网络配表情");
         env.Clock.Advance(TimeSpan.FromMinutes(3));
         env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)

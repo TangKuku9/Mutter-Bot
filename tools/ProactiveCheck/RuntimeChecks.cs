@@ -66,6 +66,7 @@ internal static partial class RuntimeChecks
             ("群聊 Markdown 面板范围、旧配置继承与重启持久化", GroupMarkdownSettingsAsync),
             ("群聊 @ 联网图文、严格转存和降级", MentionSearchImagesAsync),
             ("群聊 @ 内建搜索配图与公网来源边界", BuiltinSearchImagesAsync),
+            ("QQ 检索配图尺寸、文件头读取与失败回退", QqPreviewImageDimensionsAsync),
             ("群静态表情收藏、去重、隔离与单次模型选图", GroupStickersAsync),
             ("同一表情重发的画面去重、旧图库与手动命名", StickerVisualDeduplicationAsync),
             ("表情群间复制、重复保护、文件引用和容量事务", CopyGroupStickersAsync),
@@ -774,6 +775,14 @@ internal static partial class RuntimeChecks
                  "images":[{"url":"https://127.0.0.1/skip.png"},{"url":"https://cdn.example.org/panda.png"}]}
                 """)
         });
+        env.PreviewHttp.Handler = (request, _, _) =>
+        {
+            Require(request.Headers.Range?.ToString() == "bytes=0-65535", "尺寸探测只请求图片头");
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent(TestStickerPng(320, 640))
+            });
+        };
         env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("""
             ［Mutter］: # 大熊猫
 
@@ -784,7 +793,7 @@ internal static partial class RuntimeChecks
         var chat = env.Services.GetRequiredService<IAiChatService>();
         const string question = "查一下大熊猫的特征并带图";
         var ordinary = await chat.ChatReplyAsync("机器人", [("user", question)], [], config, formatSearchReply: false);
-        Require(ordinary.SearchMarkdown is null && env.SearchHttp.Requests.Count == 1
+        Require(ordinary.SearchMarkdown is null && env.SearchHttp.Requests.Count == 1 && env.PreviewHttp.Requests.Count == 0
             && !env.SearchHttp.Requests[0].Body.Contains("include_images"), "普通回复不请求搜索配图");
 
         var handler = env.Services.GetRequiredService<MessageEventHandler>();
@@ -806,7 +815,8 @@ internal static partial class RuntimeChecks
             && wire.Markdown is { ForceVerifyImageResource: true }, "同一条 QQ 被动 Markdown 启用严格图片校验");
         var markdown = wire.Markdown!.Content;
         Require(markdown.StartsWith("# 大熊猫\n\n- **特征**", StringComparison.Ordinal) && markdown.Contains("https://example.org/source")
-            && markdown.Contains("![检索配图](https://cdn.example.org/panda.png)")
+            && markdown.Contains("![检索配图 #120px #240px](https://cdn.example.org/panda.png)")
+            && env.PreviewHttp.Requests.Single() is { Authorization: null, Url.Host: "cdn.example.org" }
             && !markdown.Contains("example.net") && !markdown.Contains("127.0.0.1"),
             "保留排版和可核对来源，只嵌入提供方的合格图片");
 
@@ -1159,6 +1169,7 @@ internal static partial class RuntimeChecks
                 services.AddDbContext<AppDbContext>(o => o.UseSqlite($"Data Source={env._file};Pooling=False").AddInterceptors(env.Faults));
                 services.AddHttpClient<HttpModelTransport>().ConfigurePrimaryHttpMessageHandler(() => env.Http);
                 services.AddHttpClient<TavilyProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
+                services.AddHttpClient<SearxngProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
                 services.AddHttpClient<GroundedPreviewImages>().ConfigurePrimaryHttpMessageHandler(() => env.PreviewHttp);
                 services.AddHttpClient("qq-sticker-storage").ConfigurePrimaryHttpMessageHandler(() => env.StickerHttp);
                 services.AddSingleton(sp => new GroupStickerLibrary(sp.GetRequiredService<IServiceScopeFactory>(),

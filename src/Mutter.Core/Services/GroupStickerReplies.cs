@@ -115,10 +115,8 @@ public sealed partial class GroupStickerReplies(
             var hash = selection.Hash ?? Convert.ToHexStringLower(SHA256.HashData(file.Bytes));
             var reference = await materials.GetReferenceAsync(hash, file, deadline.Token);
             if (reference is null || !await CanSendAsync(groupId, selection, proactive, deadline.Token)) return null;
-            var scale = Math.Min(1d, 240d / Math.Max(file.Width, file.Height));
-            var w = Math.Max(1, (int)(file.Width * scale));
-            var h = Math.Max(1, (int)(file.Height * scale));
-            var image = $"![{(isOnline ? "网络表情" : "群表情")} #{w}px #{h}px]({reference})";
+            var image = SearchReplyMarkdown.FormatImage(isOnline ? "网络表情" : "群表情",
+                reference, file.Width, file.Height, maxSide: 160);
             return formatted.Text.Length + 2 + image.Length <= maxMarkdownChars
                 ? new PreparedGroupSticker(formatted with { Image = image }, hash, reference, isOnline) : null;
         }

@@ -35,20 +35,14 @@ public sealed partial record SearchReplyMarkdown(string PlainText, string Text, 
         if (sources.Length > 0)
             text += "\n\n检索来源：" + string.Join(" · ", sources.Select(SourceLink));
 
-        var url = PublicUrl(image?.Url, httpsOnly: true);
-        if (url is null) return new(plainText, text, null);
+        if (image is null || PublicUrl(image.Url, httpsOnly: true) is not { } url)
+            return new(plainText, text, null);
 
-        var label = "检索配图";
-        if (image is { Width: > 0, Height: > 0 })
-        {
-            var scale = Math.Min(1d, 480d / Math.Max(image.Width, image.Height));
-            label += $" #{Math.Max(1, (int)(image.Width * scale))}px #{Math.Max(1, (int)(image.Height * scale))}px";
-        }
-        var picture = $"![{label}]({url})";
-        var imageSource = PublicUrl(image?.SourceUrl);
+        var picture = FormatImage("检索配图", url, image.Width, image.Height, maxSide: 240);
+        var imageSource = PublicUrl(image.SourceUrl);
         if (imageSource is not null && !sources.Contains(imageSource))
             picture += $"\n\n图片来源：{SourceLink(imageSource)}";
-        var link = PublicUrl(image?.SourceUrl, httpsOnly: true);
+        var link = PublicUrl(image.SourceUrl, httpsOnly: true);
         var title = plainText.Split('\n', 2)[0].Trim();
         return new(plainText, text, picture)
         {
@@ -57,6 +51,16 @@ public sealed partial record SearchReplyMarkdown(string PlainText, string Text, 
                 && title.Length > 0 && plainText.Length is > 0 and <= 200
                 ? new SearchCard(GroupMessageQuote.Clip(title, 50), plainText, link, url) : null
         };
+    }
+
+    internal static string FormatImage(string label, string url, int width, int height, int maxSide)
+    {
+        // 部分手机 QQ 在缺少宽高时只显示图片说明。探测失败也要给出显示尺寸。
+        if (width <= 0 || height <= 0) width = height = 200;
+        var scale = Math.Min(1d, (double)maxSide / Math.Max(width, height));
+        var w = Math.Max(1, (int)Math.Round(width * scale));
+        var h = Math.Max(1, (int)Math.Round(height * scale));
+        return $"![{label} #{w}px #{h}px]({url})";
     }
 
     internal static string? PublicUrl(string? value, bool httpsOnly = false)
