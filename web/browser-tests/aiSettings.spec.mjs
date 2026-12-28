@@ -699,6 +699,27 @@ test('内建搜索探测保留实测报告和选用保存功能', async ({ page 
   expect(state.writes[0].body).toMatchObject({ webSearchEnabled: true, webSearchShape: 'enable_search', webSearchEndpoint: 'openai' })
 })
 
+test('DeepSeek 原生策略可选用，独立搜图提示附件发送范围', async ({ page }) => {
+  const state = await setup(page)
+  state.probeResults = [{
+    shape: 'deepseek_web_search', endpoint: 'openai', description: 'DeepSeek 原生联网搜索',
+    status: 'verified', imageStatus: 'verified', groundingField: 'server_tool_calls'
+  }]
+  await page.getByRole('button', { name: '检测联网搜索', exact: true }).click()
+  const report = page.getByRole('dialog', { name: '联网搜索探测报告', exact: true })
+  await expect(report).toContainText('server_tool_calls')
+  await report.getByRole('button', { name: '选用', exact: true }).click()
+  await expect(report.getByRole('button', { name: '已选用', exact: true })).toBeVisible()
+  expect(state.writes[0].body).toMatchObject({ webSearchShape: 'deepseek_web_search', webSearchEndpoint: 'openai' })
+  await report.getByRole('button', { name: '关闭', exact: true }).click()
+  await page.getByRole('radio', { name: '模型内建搜索', exact: true }).locator('..').click()
+  await expect(page.locator('.ai-builtin-search')).toContainText('DeepSeek 原生联网搜索')
+  await page.getByRole('radio', { name: '独立搜索服务', exact: true }).locator('..').click()
+  await page.locator('.el-select').filter({ has: page.getByLabel('搜索服务商', { exact: true }) }).click()
+  await page.getByRole('option', { name: 'DeepSeek 搜索', exact: true }).click()
+  await expect(page.getByText(/首张可用图片发送给搜索服务/)).toBeVisible()
+})
+
 test('Responses 搜索报告提示独立搜索入口并保存已验证的策略', async ({ page }) => {
   const state = await setup(page)
   const launch = page.getByRole('button', { name: '检测联网搜索', exact: true })

@@ -41,7 +41,7 @@ public static class ServiceCollectionExtensions
         Guarded(services.AddHttpClient<TavilyProvider>());
         Guarded(services.AddHttpClient<BochaProvider>());
         Guarded(services.AddHttpClient<BraveProvider>());
-        Guarded(services.AddHttpClient<DeepseekProvider>());
+        Guarded(services.AddHttpClient<DeepseekProvider>(), allowRedirect: false);
         Guarded(services.AddHttpClient<CustomProvider>());
         services.AddTransient<IWebSearchProvider>(sp => sp.GetRequiredService<SearxngProvider>());
         services.AddTransient<IWebSearchProvider>(sp => sp.GetRequiredService<TavilyProvider>());

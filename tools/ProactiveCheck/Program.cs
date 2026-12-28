@@ -912,7 +912,7 @@ Check(!ExternalSearchService.IsActive(new AiConfig
 Check(AiChatService.HasConfiguredSearch(new AiConfig
 {
     WebSearchEnabled = true, ExternalSearch = new ExternalSearchConfig { Enabled = true, BaseUrl = "https://sx" }
-}), "只配外搜：DeepSeek/中转站这类无内建搜索端点也能走择机联网核实");
+}), "只配外搜：无内建搜索端点的中转站也能走择机联网核实");
 Check(AiChatService.HasConfiguredSearch(new AiConfig
 {
     WebSearchEnabled = true, WebSearchEndpoint = "openai", WebSearchShape = "enable_search"

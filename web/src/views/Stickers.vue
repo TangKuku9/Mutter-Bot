@@ -33,7 +33,7 @@
             </el-select>
             <p v-if="settings.stickerSource && settings.stickerSource !== 'library'">
               <template v-if="settings.onlineSearchAvailable">按对话临时搜图，随回复或择机发言发送。</template>
-              <template v-else>请在 <router-link to="/ai-settings">AI 设置</router-link> 中启用支持图片结果的独立搜索服务，如 SearXNG、Tavily 或博查。</template>
+              <template v-else>请在 <router-link to="/ai-settings">AI 设置</router-link> 中启用支持图片结果的独立搜索服务，如 DeepSeek、SearXNG、Tavily 或博查。</template>
             </p>
           </el-form-item>
           <el-form-item label="发送场景">

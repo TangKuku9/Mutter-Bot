@@ -54,20 +54,28 @@ public sealed class ExternalSearchService
         && ExternalSearchConfig.IsConfigured(aiConfig.ExternalSearch.Normalized());
 
     public static bool CanSearchImages(AiConfig? config) => config is not null && IsActive(config)
-        && config.ExternalSearch.Provider is "searxng" or "tavily" or "bocha" or "custom";
+        && config.ExternalSearch.Provider is "searxng" or "tavily" or "bocha" or "deepseek" or "custom";
 
     /// <summary>
     /// 执行一次检索（成功路径）。缓存与合流对调用方透明；失败时 Outcome 为空并返回 Failure，
     /// 但绝不抛异常——聊天回复永远优先于搜索。
     /// </summary>
     public async Task<(WebSearchOutcome Outcome, WebSearchFailure? Failure)> SearchAsync(
-        AiConfig config, string query, CancellationToken ct = default, bool includeReplyImages = false)
+        AiConfig config, string query, CancellationToken ct = default, bool includeReplyImages = false,
+        ReadOnlyMemory<byte> queryImage = default)
     {
         var external = config.ExternalSearch;
         if (external is null || external.Enabled != true)
             return (WebSearchOutcome.Empty, new WebSearchFailure(WebSearchFailureKind.Disabled, null, "未启用"));
 
-        var normalized = external.Normalized() with { IncludeReplyImages = includeReplyImages };
+        if (!queryImage.IsEmpty && (external.Provider != "deepseek" || !IsActive(config)
+            || config.WebSearchImageMode == AiConfig.WebSearchImageModeOff || queryImage.Length > AiImageResolver.MaxImageBytes))
+            return (WebSearchOutcome.Empty, new WebSearchFailure(WebSearchFailureKind.Disabled, null, "无法使用查询图片"));
+        var normalized = external.Normalized() with
+        {
+            IncludeReplyImages = includeReplyImages || !queryImage.IsEmpty,
+            QueryImage = queryImage
+        };
         if (!ExternalSearchConfig.IsConfigured(normalized))
             return (WebSearchOutcome.Empty, new WebSearchFailure(WebSearchFailureKind.Disabled, null, "配置不完整"));
 
@@ -180,8 +188,12 @@ public sealed class ExternalSearchService
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes($"{config.Provider}\n{config.BaseUrl}\n{config.ApiKey}")));
 
-    private static string CacheKey(ExternalSearchConfig config, string query) =>
-        $"{ConnectionKey(config)}|{config.MaxResults}|{config.IncludeReplyImages}|{query.Trim().ToUpperInvariant()}";
+    private static string CacheKey(ExternalSearchConfig config, string query)
+    {
+        var imageHash = config.QueryImage.IsEmpty ? "" :
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(config.QueryImage.Span));
+        return $"{ConnectionKey(config)}|{config.MaxResults}|{config.IncludeReplyImages}|{imageHash}|{query.Trim().ToUpperInvariant()}";
+    }
 
     private bool IsBreakerOpen(string providerId)
     {

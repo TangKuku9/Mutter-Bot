@@ -23,6 +23,8 @@ public record ExternalSearchConfig
     /// <summary>单次检索最多取回的结果条数。</summary>
     public int MaxResults { get; set; } = DefaultMaxResults;
     internal bool IncludeReplyImages { get; init; }
+    // 仅在本次请求的配置副本中传递，不写入持久化配置。
+    internal ReadOnlyMemory<byte> QueryImage { get; init; }
 
     public const int DefaultMaxResults = 5;
     public const int CeilingMaxResults = 10;

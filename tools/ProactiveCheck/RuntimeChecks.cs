@@ -61,6 +61,8 @@ internal static partial class RuntimeChecks
             ("多模态搜索、配置快照和取消", ModelMultimodalAsync),
             ("联网检测请求数、协议、流式报告与图文证据", SearchProbeContractsAsync),
             ("OpenAI Responses 搜索探测、选用与正式请求", OpenAiResponsesSearchAsync),
+            ("DeepSeek 原生联网探测与来源", DeepSeekNativeAsync),
+            ("DeepSeek 独立搜索、以文搜图与以图搜图", DeepSeekImagesAsync),
             ("最终请求预算与超长当前消息", BudgetAsync),
             ("投递未知、成功历史与用量去重", DeliveryAsync),
             ("AI 回复来源链接的 Markdown 排版与安全降级", AiReplyMarkdownAsync),
@@ -1188,6 +1190,7 @@ internal static partial class RuntimeChecks
                 services.AddHttpClient<HttpModelTransport>().ConfigurePrimaryHttpMessageHandler(() => env.Http);
                 services.AddHttpClient<TavilyProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
                 services.AddHttpClient<SearxngProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
+                services.AddHttpClient<DeepseekProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
                 services.AddHttpClient<GroundedPreviewImages>().ConfigurePrimaryHttpMessageHandler(() => env.PreviewHttp);
                 services.AddHttpClient<JevDecisionModelProvider>().ConfigurePrimaryHttpMessageHandler(() => env.DecisionHttp);
                 services.AddHttpClient("qq-sticker-storage").ConfigurePrimaryHttpMessageHandler(() => env.StickerHttp);

@@ -70,7 +70,7 @@ public record AiConfig
 
     /// <summary>
     /// 是否启用联网搜索。开启后根据 API 地址自动推断服务商联网模式
-    ///（通义千问 enable_search / 智谱 web_search tool）。
+    ///（通义千问、智谱、DeepSeek 官方地址）。
     /// </summary>
     public bool WebSearchEnabled { get; set; } = false;
 

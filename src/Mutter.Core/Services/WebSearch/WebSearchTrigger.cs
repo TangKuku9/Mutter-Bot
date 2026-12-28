@@ -38,13 +38,19 @@ public static partial class WebSearchTrigger
     [GeneratedRegex(@"(19|20)\d{2}[年\-/\.](1[0-2]|0?[1-9])[月\-/\.]([12][0-9]|3[01]|0?[1-9])日?", RegexOptions.CultureInvariant)]
     private static partial Regex DateRegex();
 
-    [GeneratedRegex(@"(?:搜图|找图|搜.*图片|找.*图片|配图|带图|什么样|search.*images?|find.*images?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:搜图|找图|图片搜索|(?:搜|找|查|给我|看看).{0,48}(?:图片|照片|壁纸|海报|张.{0,24}图|的图\b)|配图|带图|长什么样|(?:search|find).{0,48}images?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ImageQueryRegex();
 
-    internal static bool OptedOut(string text) => text.Contains("别搜") || text.Contains("不要搜")
+    // “长什么样”可以提示模型配图，但不能单凭这句话把附件交给独立搜索服务。
+    [GeneratedRegex(@"(?:搜图|找图|图片搜索|以图搜|图搜图|识图搜索|(?:找|搜|查).{0,24}(?:原图|同款|相似图|类似图|这张图|该图|图片|图源)|(?:这张图|图片|图的).{0,8}(?:出处|来源)|reverse image search|find similar images?)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ReverseImageQueryRegex();
+
+    internal static bool OptedOut(string text) => text.Contains("别搜") || text.Contains("不要搜") || text.Contains("不用搜")
+        || text.Contains("不要上传") || text.Contains("别上传") || text.Contains("不要以图搜图")
         || text.Contains("不要联网") || text.Contains("别联网") || text.Contains("不用联网");
 
     internal static bool IsImageQuery(string text) => ImageQueryRegex().IsMatch(text);
+    internal static bool IsReverseImageQuery(string text) => ReverseImageQueryRegex().IsMatch(text);
 
     /// <summary>
     /// 判定一条用户消息是否触发外部检索。

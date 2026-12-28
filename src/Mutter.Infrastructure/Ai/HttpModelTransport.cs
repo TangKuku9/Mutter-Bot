@@ -103,6 +103,9 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
             }
 
             var isResponses = transport == OpenAiResponsesSearch.Endpoint;
+            if (searchShape == AiProviderPreset.DeepSeekSearch && json.ValueKind == JsonValueKind.Object
+                && json.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
+                throw new InvalidOperationException("DeepSeek 联网请求返回错误");
             if (isResponses && (json.ValueKind != JsonValueKind.Object ||
                 !json.TryGetProperty("output", out var output) || output.ValueKind != JsonValueKind.Array ||
                 OpenAiResponsesSearch.Failed(json)))
@@ -129,6 +132,7 @@ public sealed class HttpModelTransport(HttpClient httpClient, ILogger<HttpModelT
                 Content = CjkTextFixer.Cleanse(rawContent),
                 RawContent = rawContent,
                 GroundedUrls = groundedUrls,
+                GroundedImage = searchShape == AiProviderPreset.DeepSeekSearch ? WebSearchProbe.ReadDeepSeekImage(json) : null,
                 Model = model,
                 FinishReason = finishReason,
                 PromptTokens = promptTokens,

@@ -3,6 +3,7 @@ namespace Mutter.Core.Models.Config;
 /// <summary>创建连接时使用的内置目录；账号实际可用模型由服务商返回。</summary>
 public class AiProviderPreset
 {
+    public const string DeepSeekSearch = "deepseek_web_search";
     public const string CatalogDate = "2026-11-13";
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
@@ -29,7 +30,7 @@ public class AiProviderPreset
         Create("deepseek", "DeepSeek", "china", "https://api.deepseek.com/v1",
             "deepseek-flash", ["deepseek-flash", "deepseek-v4-pro"],
             "https://api-docs.deepseek.com/quick_start/pricing/", "https://platform.deepseek.com/",
-            "DeepSeek 官方当前模型；Flash 别名跟随官方版本，联网可使用独立搜索服务。"),
+            "Flash 别名跟随官方版本。支持 DeepSeek 原生联网搜索，也可单独配置独立搜索服务。", DeepSeekSearch),
         Create("zhipu", "智谱 GLM", "china", "https://open.bigmodel.cn/api/paas/v4",
             "glm-5.3-flash", ["glm-5.3-flash", "glm-5.3-flashx", "glm-5.3"],
             "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash", "https://bigmodel.cn/",
@@ -112,6 +113,8 @@ public class AiProviderPreset
     public static string InferWebSearchMode(string apiBaseUrl)
     {
         if (string.IsNullOrWhiteSpace(apiBaseUrl)) return "none";
+        if (Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var uri) && uri.Host == "api.deepseek.com")
+            return DeepSeekSearch;
         var url = apiBaseUrl.ToLowerInvariant();
         if (url.Contains("dashscope") || url.Contains("aliyuncs")) return "enable_search";
         if (url.Contains("bigmodel")) return "web_search_tool";
