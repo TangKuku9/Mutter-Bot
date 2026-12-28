@@ -52,4 +52,23 @@ public class ProactiveChatLogEntity
     /// <summary>联网改写那一步的用量；没走改写时为 0。</summary>
     public int SpeechPromptTokens { get; set; }
     public int SpeechCompletionTokens { get; set; }
+
+    /// <summary>决策来源：llm_judge / decision_model / llm_fallback / shadow；旧留痕为 llm_judge。</summary>
+    public string DecisionSource { get; set; } = "llm_judge";
+
+    /// <summary>本次决策模型返回的模型名；未调用决策模型时为空。</summary>
+    public string? DecisionModel { get; set; }
+
+    /// <summary>决策模型给出的 should_speak 概率；未调用或失败时为空。</summary>
+    public double? DecisionProbability { get; set; }
+
+    /// <summary>本次生效的通过阈值。</summary>
+    public double? DecisionThreshold { get; set; }
+
+    /// <summary>决策模型调用用量，与判定/写话的 LLM 用量分开记账。</summary>
+    public int DecisionPromptTokens { get; set; }
+    public int DecisionCompletionTokens { get; set; }
+
+    /// <summary>其余量化诊断（value 期望分、blocker、分布、耗时、失败与退回原因），不含密钥或原始上下文。</summary>
+    public string? DecisionJson { get; set; }
 }

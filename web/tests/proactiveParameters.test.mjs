@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { proactiveFields, changeParameter, onlyParameters, sortPresets, applyParameterPreset, effectiveParameters, draftSignature, overrideCount, hasOverride, parameterValue, defaultProactiveConfig, invalidParameterField } from '../src/proactiveParameters.js'
+import { proactiveFields, decisionPathOptions, decisionPathLabel, changeParameter, onlyParameters, sortPresets, applyParameterPreset, effectiveParameters, draftSignature, overrideCount, hasOverride, parameterValue, parameterText, defaultProactiveConfig, invalidParameterField } from '../src/proactiveParameters.js'
 
 test('群级覆盖和预设只保留可分群参数，显式 false 与 0 不能变成继承', () => {
   assert.deepEqual(onlyParameters({ enabled: true, maxGlobalPerDay: 999, activePerAccountPerMinute: 60, maxAttachedImages: 0, webSearchEnabled: false, cooldownMinutes: null }), { maxAttachedImages: 0, webSearchEnabled: false })
@@ -70,7 +70,48 @@ test('群草稿签名忽略属性插入顺序，实际覆盖关系仍参与比�
   const b = { enabled: true, overrides: { cooldownMinutes: 20, liveliness: 1 } }
   assert.equal(draftSignature(a), draftSignature(b))
   assert.notEqual(draftSignature(a), draftSignature({ enabled: true, overrides: { cooldownMinutes: 20 } }))
-  assert.equal(proactiveFields.length, 14)
+  assert.equal(proactiveFields.length, 16)
+})
+test('决策通路与阈值为可分群参数，默认值、文案与十进制校验一致', () => {
+  const pathField = proactiveFields.find(field => field.key === 'decisionPath')
+  const thresholdField = proactiveFields.find(field => field.key === 'decisionThreshold')
+  assert.equal(pathField.type, 'choice')
+  assert.deepEqual(pathField.options, decisionPathOptions)
+  assert.equal(decisionPathLabel('decision_model'), '决策模型先判')
+  assert.equal(decisionPathLabel('shadow'), '影子对照')
+  assert.equal(decisionPathLabel('unknown'), '只用 LLM')
+  assert.equal(thresholdField.type, 'number')
+  assert.equal(thresholdField.min, 0.05)
+  assert.equal(thresholdField.max, 0.95)
+  assert.equal(thresholdField.precision, 2)
+  const defaults = defaultProactiveConfig()
+  assert.equal(defaults.decisionPath, 'llm')
+  assert.equal(defaults.decisionThreshold, 0.5)
+
+  assert.equal(parameterText(pathField, 'decision_model'), '决策模型先判')
+  assert.equal(parameterText(thresholdField, 0.5), '0.50')
+  assert.equal(parameterText(thresholdField, 0.55), '0.55')
+  assert.equal(parameterText(thresholdField, undefined), '—')
+  assert.equal(parameterText(proactiveFields[0], 2), '主动')
+
+  const overrides = changeParameter({}, 'decisionPath', 'decision_model')
+  assert.deepEqual(overrides, { decisionPath: 'decision_model' })
+  assert.equal(hasOverride(overrides, 'decisionPath'), true)
+  const withThreshold = changeParameter(overrides, 'decisionThreshold', 0.8)
+  assert.deepEqual(effectiveParameters(defaults, withThreshold).decisionPath, 'decision_model')
+  assert.equal(effectiveParameters(defaults, withThreshold).decisionThreshold, 0.8)
+  assert.equal(overrideCount(withThreshold), 2)
+  assert.deepEqual(changeParameter(withThreshold, 'decisionPath', null, true), { decisionThreshold: 0.8 })
+  assert.deepEqual(onlyParameters({
+    decisionPath: 'shadow', decisionThreshold: 0.75, decisionModel: { endpoint: 'https://example.invalid' },
+    decisionModelStatus: { verifiedAt: 'x' }, cooldownMinutes: 10
+  }), { decisionPath: 'shadow', decisionThreshold: 0.75, cooldownMinutes: 10 })
+
+  assert.equal(invalidParameterField({ ...defaults, decisionThreshold: 0.04 }, true), '决策阈值')
+  assert.equal(invalidParameterField({ ...defaults, decisionThreshold: 0.96 }, true), '决策阈值')
+  assert.equal(invalidParameterField({ ...defaults, decisionThreshold: undefined }, true), '决策阈值')
+  assert.equal(invalidParameterField({ ...defaults, decisionThreshold: 0.05 }, true), '')
+  assert.equal(invalidParameterField({ ...defaults, decisionThreshold: 0.95 }, true), '')
 })
 test('清空数值时所有保存入口都能拒绝无效参数', () => {
   const config = defaultProactiveConfig()

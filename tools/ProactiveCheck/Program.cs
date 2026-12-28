@@ -16,6 +16,7 @@ using Mutter.Core.Models.Config;
 using Mutter.Core.Models.QQOfficial;
 using Mutter.Core.Proactive;
 using Mutter.Core.Services;
+using Mutter.Core.Services.DecisionModels;
 using Mutter.Core.Services.WebSearch;
 using Mutter.Infrastructure;
 using Mutter.Infrastructure.Data;
@@ -1600,6 +1601,202 @@ else
     }
 }
 
+Console.WriteLine("== 3j. 择机决策模型：配置、状态、问题集与解析（纯逻辑） ==");
+Check(DecisionModelConfig.IsValidPath("llm") && DecisionModelConfig.IsValidPath("decision_model")
+      && DecisionModelConfig.IsValidPath(" SHADOW ") && !DecisionModelConfig.IsValidPath("other")
+      && !DecisionModelConfig.IsValidPath("") && !DecisionModelConfig.IsValidPath(null),
+    "决策通路只接受 llm / decision_model / shadow，拼错不会静默落回默认");
+Check(DecisionModelConfig.NormalizePath(" Decision_Model ") == DecisionModelConfig.PathDecisionModel
+      && DecisionModelConfig.NormalizePath("bogus") == DecisionModelConfig.PathLlm,
+    "通路归一化大小写与空白，未知值回退 llm");
+Check(DecisionModelConfig.NormalizeThreshold(0.001) == DecisionModelConfig.MinThreshold
+      && DecisionModelConfig.NormalizeThreshold(2) == DecisionModelConfig.MaxThreshold
+      && DecisionModelConfig.NormalizeThreshold(0.567) == 0.57
+      && DecisionModelConfig.NormalizeThreshold(double.NaN) == DecisionModelConfig.DefaultThreshold,
+    "阈值钳制在 0.05~0.95、保留两位小数，非有限值回退默认");
+var configuredModel = new DecisionModelConfig
+{
+    Endpoint = "  https://router.example.invalid/api/v1/decisions  ",
+    ApiKey = "  synthetic-decision-key  ",
+    Model = "  typesafe/jev-latest  ",
+    TimeoutSeconds = 99,
+    IncludeImages = true
+}.Normalized();
+Check(configuredModel.IsConfigured && configuredModel.TimeoutSeconds == DecisionModelConfig.CeilingTimeoutSeconds
+      && configuredModel.Endpoint == "https://router.example.invalid/api/v1/decisions"
+      && configuredModel.ApiKey == "synthetic-decision-key"
+      && configuredModel.IncludeImages && !new DecisionModelConfig().IncludeImages,
+    "决策模型配置归一化并钳制超时上限，图片输入默认关闭且可保留开启状态");
+Check(!new DecisionModelConfig { Endpoint = "https://x.invalid/decisions", ApiKey = "", Model = "m" }.IsConfigured
+      && !new DecisionModelConfig { Endpoint = "ftp://x.invalid/decisions", ApiKey = "k", Model = "m" }.IsConfigured
+      && !new DecisionModelConfig { Endpoint = "https://x.invalid/decisions", ApiKey = "k", Model = " " }.IsConfigured,
+    "连接完整性要求 http/https 端点、密钥与模型名");
+Check(!configuredModel.Describe().Contains("synthetic-decision-key") && !configuredModel.Describe().Contains("router.example.invalid")
+      && configuredModel.Describe().Contains("typesafe/jev-latest"),
+    "配置公开描述不含地址与密钥");
+
+var decisionGlobal = new ProactiveChatConfig
+{
+    DecisionPath = DecisionModelConfig.PathDecisionModel,
+    DecisionThreshold = 0.62,
+    DecisionModel = configuredModel
+}.Normalize();
+Check(decisionGlobal.DecisionPath == DecisionModelConfig.PathDecisionModel && decisionGlobal.DecisionThreshold == 0.62
+      && new ProactiveChatConfig().DecisionPath == DecisionModelConfig.PathLlm
+      && new ProactiveChatConfig().DecisionThreshold == DecisionModelConfig.DefaultThreshold,
+    "择机配置携带默认 llm 通路与 0.5 阈值，并归一化嵌套连接");
+var decisionOverride = JsonSerializer.Deserialize<ProactiveOverrides>("""
+    {"decisionPath":"shadow","decisionThreshold":1.5,"decisionModel":{"endpoint":"https://evil.invalid"},
+     "decisionModelStatus":{"verifiedAt":"x"}}
+    """, new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Normalize();
+Check(decisionOverride.DecisionPath == DecisionModelConfig.PathShadow && decisionOverride.DecisionThreshold == 0.95,
+    "群级覆盖可改通路与阈值并受钳制");
+Check(decisionOverride.Extra is null, "群级覆盖拒绝全局连接字段（decisionModel / decisionModelStatus）");
+var invalidPathOverride = JsonSerializer.Deserialize<ProactiveOverrides>("""{"decisionPath":"whatever"}""",
+    new JsonSerializerOptions(JsonSerializerDefaults.Web))!.Normalize();
+Check(invalidPathOverride.DecisionPath is null, "群级非法通路归一为继承全局");
+var mergedDecision = decisionGlobal.WithOverrides(new ProactiveOverrides
+{
+    DecisionPath = DecisionModelConfig.PathShadow, DecisionThreshold = 0.8
+});
+Check(mergedDecision.DecisionPath == DecisionModelConfig.PathShadow && mergedDecision.DecisionThreshold == 0.8
+      && decisionGlobal.DecisionPath == DecisionModelConfig.PathDecisionModel && decisionGlobal.DecisionThreshold == 0.62,
+    "群级覆盖合并通路/阈值且不改全局对象");
+var roundTripOverride = ProactiveOverridesCodec.Decode(ProactiveOverridesCodec.Encode(new ProactiveOverrides
+{
+    DecisionPath = DecisionModelConfig.PathShadow, DecisionThreshold = 0.8
+}));
+Check(roundTripOverride.DecisionPath == DecisionModelConfig.PathShadow && roundTripOverride.DecisionThreshold == 0.8
+      && roundTripOverride.Extra is null,
+    "群级通路/阈值覆盖可落库往返，不会退化成未知键");
+Check(ProactiveOverridesCodec.Decode("""{"decisionPath":42,"decisionThreshold":"x","cooldownMinutes":7}""") is
+      { DecisionPath: null, DecisionThreshold: null, CooldownMinutes: 7 },
+    "坏类型的通路/阈值覆盖单字段丢弃，不影响其他覆盖");
+var encodedDecision = DecisionModelJsonCodec.Encode(configuredModel);
+var decodedDecision = DecisionModelJsonCodec.Decode(encodedDecision);
+Check(decodedDecision with { VerifiedAt = null } == configuredModel with { VerifiedAt = null }
+      && DecisionModelJsonCodec.Decode("{not-json").Endpoint == ""
+      && DecisionModelJsonCodec.Decode("").ApiKey == "" && DecisionModelJsonCodec.Encode(null) == "",
+    "决策连接 JSON 编解码可往返，坏数据回退未配置");
+
+var decisionState = ProactiveDecisionStateBuilder.Build(new ProactiveWindow
+{
+    GroupId = "GROUP",
+    Messages = Enumerable.Range(0, 15)
+        .Select(i => new ObservedMessage(i == 14 ? "很长的发言人名字" : $"群友{i}",
+            new string((char)('a' + i % 26), 800), $"m{i}",
+            fixedNow.AddSeconds(-5 - (14 - i) * 5), i == 13 ? ["https://img.invalid/secret"] : null))
+        .ToArray(),
+    LastMessageId = "m14",
+    LastMessageUtcAt = fixedNow.AddSeconds(-5)
+}, [("assistant", "很旧的背景第一行"), ("user", "较早话题"), ("assistant", new string('背', 4000))], fixedNow);
+Check(decisionState.Now == "2026-10-23 12:15（周五，北京时间）" && decisionState.Note == ProactiveDecisionStateBuilder.StateNote,
+    "决策状态带当前北京时间与固定说明");
+Check(decisionState.Window.Count >= 2 && decisionState.Window.Count < 15
+      && decisionState.Window[^1].Text.Length <= ProactiveDecisionStateBuilder.MaxMessageChars
+      && decisionState.Window[^1].Speaker.Length <= ProactiveDecisionStateBuilder.MaxSpeakerChars,
+    "窗口按预算从最旧消息开始裁剪并限制单条/昵称长度");
+Check(decisionState.Window[^1].SecondsAgo == 5 && decisionState.Window.Any(m => m.HasImage)
+      && !JsonSerializer.Serialize(decisionState).Contains("img.invalid"),
+    "状态只带 hasImage 标志与相对秒数，不泄露图片地址");
+Check(decisionState.Background.Count is >= 1 and <= ProactiveDecisionStateBuilder.MaxBackgroundLines
+      && decisionState.Background.All(line => line.Length <= ProactiveDecisionStateBuilder.MaxMessageChars * 2)
+      && decisionState.Background.Sum(line => line.Length) <= ProactiveDecisionStateBuilder.MaxBackgroundChars
+      && decisionState.Background[^1] == new string('背', 600),
+    "背景历史同样有行数/字数上限并保持时间顺序");
+var decisionImageWindow = new ProactiveWindow
+{
+    GroupId = "GROUP",
+    Messages =
+    [
+        new ObservedMessage("群友甲", "第一条带图", "img-m1", fixedNow.AddSeconds(-20), ["https://img.invalid/first.png"]),
+        new ObservedMessage("群友乙", "纯文字", "img-m2", fixedNow.AddSeconds(-10)),
+        new ObservedMessage("群友丙", "第三条带图", "img-m3", fixedNow.AddSeconds(-5),
+            ["https://img.invalid/second.png", "https://img.invalid/not-attached.png"])
+    ],
+    LastMessageId = "img-m3",
+    LastMessageUtcAt = fixedNow.AddSeconds(-5)
+};
+var decisionImageMap = new Dictionary<string, int>(StringComparer.Ordinal)
+{
+    ["https://img.invalid/first.png"] = 1,
+    ["https://img.invalid/second.png"] = 2
+};
+var decisionImageState = ProactiveDecisionStateBuilder.Build(decisionImageWindow, [], fixedNow, decisionImageMap);
+Check(decisionImageState.Note == ProactiveDecisionStateBuilder.StateNoteWithImages
+      && decisionImageState.Window[0].ImageIndexes?.SequenceEqual([1]) == true
+      && decisionImageState.Window[1].ImageIndexes is null
+      && decisionImageState.Window[2].ImageIndexes?.SequenceEqual([2]) == true
+      && decisionImageState.Window[2].HasImage
+      && !JsonSerializer.Serialize(decisionImageState).Contains("img.invalid"),
+    "开启图片输入后状态只带图片编号与看图说明，不泄露图片地址");
+var questionsEager = ProactiveDecisionQuestions.Build(ProactiveChatConfig.LivelinessEager);
+Check(ProactiveDecisionQuestions.Version == "v2" && questionsEager.Count == 3
+      && questionsEager[0] is { Id: "should_speak", Kind: DecisionQuestionKind.Noul }
+      && questionsEager[1] is { Id: "value", Kind: DecisionQuestionKind.Score }
+      && questionsEager[2] is { Id: "blocker", Kind: DecisionQuestionKind.Choice },
+    "v2 问题集包含 should_speak(noul) / value(score) / blocker(choice)");
+Check(questionsEager[0].Instructions.Contains(ProactivePrompts.Tendency(ProactiveChatConfig.LivelinessEager))
+      && questionsEager[0].NoulCriteria?.False.Contains("没有新角度可补充") == true
+      && !questionsEager[0].Optional && questionsEager[1].Optional && questionsEager[2].Optional
+      && questionsEager[1].ScoreCriteria is { Count: ProactiveDecisionQuestions.ValueLevels }
+      && questionsEager[2].ChoiceCriteria?.ContainsKey("none") == true,
+    "问题集注入发言倾向，价值四档、阻断项含 none 与标签");
+var questionsWithImages = ProactiveDecisionQuestions.Build(ProactiveChatConfig.LivelinessNormal, withImages: true);
+Check(questionsWithImages[0].Instructions.Contains("imageIndexes") && questionsWithImages[0].Instructions.Contains("结合图片内容")
+      && questionsWithImages[0].NoulCriteria?.True.Contains("图片中可补充") == true
+      && questionsWithImages[0].NoulCriteria?.False.Contains("图片只是表情包接龙") == true
+      && !questionsEager[0].Instructions.Contains("imageIndexes"),
+    "图片输入开启时问题集明确提示结合图片判断，关闭时文案保持原样");
+var parsedDecision = new DecisionProviderResponse("jev-test", new Dictionary<string, DecisionAnswer>
+{
+    ["should_speak"] = new("noul", Noul: 0.72),
+    ["value"] = new("score", Score: 9, Probabilities: new Dictionary<string, double> { ["3"] = 0.8 }),
+    ["blocker"] = new("choice", Choice: "  private_dialogue  ", Probabilities: new Dictionary<string, double> { ["private_dialogue"] = 0.7 })
+}, 120, 30, 450);
+Check(ProactiveDecisionParser.TryParse(parsedDecision, out var parsedVerdict, out var parseDecisionError) && parsedVerdict is not null
+      && parseDecisionError is null && parsedVerdict.SpeakProbability == 0.72 && parsedVerdict.ValueExpected == 3
+      && parsedVerdict.Blocker == "private_dialogue" && parsedVerdict.ValueProbabilities is not null,
+    "决策响应解析 should_speak / value 分档钳制 / blocker 去空白");
+Check(ProactiveDecisionParser.ShouldSpeak(parsedVerdict!, 0.72) && !ProactiveDecisionParser.ShouldSpeak(parsedVerdict!, 0.73)
+      && !ProactiveDecisionParser.ShouldSpeak(new ProactiveDecisionVerdict(double.NaN), 0.5),
+    "闸门规则是 p >= threshold，非有限概率一律不发言");
+Check(!ProactiveDecisionParser.TryParse(new DecisionProviderResponse("m",
+        new Dictionary<string, DecisionAnswer> { ["value"] = new("score", Score: 3) }, 0, 0, 0), out _, out var missingError)
+      && missingError is not null,
+    "缺少 should_speak 的响应视为不可解析");
+Check(!ProactiveDecisionParser.TryParse(new DecisionProviderResponse("m",
+        new Dictionary<string, DecisionAnswer> { ["should_speak"] = new("noul", Noul: 1.2) }, 0, 0, 0), out _, out _)
+      && !ProactiveDecisionParser.TryParse(new DecisionProviderResponse("m",
+        new Dictionary<string, DecisionAnswer> { ["should_speak"] = new("noul", Noul: double.NaN) }, 0, 0, 0), out _, out _),
+    "越界或非有限的概率视为不可解析");
+Check(ProactiveDecisionQuestions.BlockerLabel("private_dialogue") == "群友正在一对一对话或争吵，外人插话尴尬"
+      && ProactiveDecisionQuestions.BlockerLabel("none") == "未达发言阈值"
+      && ProactiveDecisionQuestions.BlockerLabel(null) == "未达发言阈值",
+    "阻断项标签用于决策留痕的原因文案");
+var declineText = ProactiveDecisionQuestions.DescribeDecline(parsedVerdict!, 0.73);
+Check(declineText.Contains("p=0.72 < 0.73"), "不发言原因带概率与阈值");
+
+Check(ProactivePrompts.DecisionWriterSystemPrompt.Contains("不要重新判断") && ProactivePrompts.DecisionWriterSystemPrompt.Contains("留空")
+      && !ProactivePrompts.DecisionWriterSystemPrompt.Contains("该留空 line（不插话）的情形"),
+    "写话提示词只负责成句，不含原判定清单并保留留空安全阀");
+var writerPrompt = ProactivePrompts.BuildWriterUserPrompt(promptWindow, Array.Empty<(string Role, string Content)>(), 0, null, fixedNow);
+Check(writerPrompt.Contains("已经确认此刻适合接话") && writerPrompt.Contains("2026-10-23 12:15"),
+    "写话用户提示词复用上下文格式但改为写话收尾");
+var draft = JsonSerializer.Deserialize<ProactiveDraft>("""{"line":"","reason":"写不好","topic":"周末"}""",
+    new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+Check(draft.Line == "" && draft.Reason == "写不好" && draft.Topic == "周末",
+    "写话 DTO 允许 line 为空且带原因（安全阀）");
+Check(ProactiveOutcomes.IsKnown(ProactiveOutcomes.SkippedDecisionDeclined)
+      && ProactiveOutcomes.IsKnown(ProactiveOutcomes.SkippedDecisionUnavailable)
+      && ProactiveOutcomes.IsKnown(ProactiveOutcomes.FailedDecisionCall)
+      && ProactiveOutcomes.IsKnown(ProactiveOutcomes.SkippedWriterDeclined)
+      && ProactiveOutcomes.IsBeforeAi(ProactiveOutcomes.SkippedDecisionUnavailable)
+      && !ProactiveOutcomes.IsBeforeAi(ProactiveOutcomes.SkippedDecisionDeclined)
+      && !ProactiveOutcomes.IsBeforeAi(ProactiveOutcomes.FailedDecisionCall)
+      && !ProactiveOutcomes.IsBeforeAi(ProactiveOutcomes.SkippedWriterDeclined),
+    "新增四个结果码已登记，且只有未发起请求的不可用计入模型前门禁");
+
 ok &= await AiConnectionChecks.RunAsync();
 ok &= await RuntimeChecks.RunAsync();
 
@@ -1674,6 +1871,13 @@ using (var probe = new SqliteConnection($"Data Source={targetDb}"))
         "留痕表补上记忆条数与字符数列");
     Check(Scalar(probe, "SELECT COUNT(*) FROM pragma_table_info('ProactiveChatConfigs') WHERE name='WebSearchEnabled'") == 1,
         "ProactiveChatConfigs.WebSearchEnabled 列补齐（择机联网核实开关）");
+    Check(Scalar(probe, "SELECT COUNT(*) FROM pragma_table_info('ProactiveChatConfigs') "
+              + "WHERE name IN ('DecisionPath','DecisionThreshold','DecisionModelJson')") == 3,
+        "ProactiveChatConfigs 补齐决策通路、阈值与连接 JSON 三列");
+    Check(Scalar(probe, "SELECT COUNT(*) FROM pragma_table_info('ProactiveChatLogs') "
+              + "WHERE name IN ('DecisionSource','DecisionModel','DecisionProbability','DecisionThreshold',"
+              + "'DecisionPromptTokens','DecisionCompletionTokens','DecisionJson')") == 7,
+        "留痕表补齐决策来源、概率、阈值、用量与诊断 JSON 七列");
     Check(Scalar(probe, "SELECT COUNT(*) FROM pragma_table_info('ProactiveChatLogs') "
               + "WHERE name IN ('SearchQuery','SearchUsed','SpeechPromptTokens','SpeechCompletionTokens')") == 4,
         "留痕表补上联网改写的检索词、触发位与用量四列");

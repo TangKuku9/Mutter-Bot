@@ -4,6 +4,7 @@ using Mutter.Core.EventHandlers;
 using Mutter.Core.Interfaces;
 using Mutter.Core.Proactive;
 using Mutter.Core.Services;
+using Mutter.Core.Services.DecisionModels;
 using Mutter.Core.Services.WebSearch;
 
 namespace Mutter.Core;
@@ -49,6 +50,11 @@ public static class ServiceCollectionExtensions
         services.AddTransient<IWebSearchProvider>(sp => sp.GetRequiredService<DeepseekProvider>());
         services.AddTransient<IWebSearchProvider>(sp => sp.GetRequiredService<CustomProvider>());
         services.AddSingleton<ExternalSearchService>();
+        // 决策模型（JEV /decisions 协议）：单次超时由 Provider 按配置控制；带密钥的 POST 不跟随重定向。
+        Guarded(services.AddHttpClient<JevDecisionModelProvider>(), allowRedirect: false)
+            .ConfigureHttpClient(c => c.Timeout = Timeout.InfiniteTimeSpan);
+        services.AddTransient<IDecisionModelProvider>(sp => sp.GetRequiredService<JevDecisionModelProvider>());
+        services.AddSingleton<DecisionModelService>();
         services.AddHttpClient<GroundedPreviewImages>()
             .ConfigurePrimaryHttpMessageHandler(OutboundAddressPolicy.CreatePublicWebHandler)
             .ConfigureHttpClient(client => client.Timeout = Timeout.InfiniteTimeSpan)

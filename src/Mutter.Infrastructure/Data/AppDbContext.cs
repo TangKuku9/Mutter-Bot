@@ -199,6 +199,9 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<ProactiveChatConfigEntity>(e =>
         {
             e.HasKey(x => x.Id);
+            e.Property(x => x.DecisionPath).HasDefaultValue("llm");
+            e.Property(x => x.DecisionThreshold).HasDefaultValue(0.5);
+            e.Property(x => x.DecisionModelJson).HasDefaultValue("");
         });
 
         modelBuilder.Entity<ProactivePresetEntity>(e =>
@@ -211,6 +214,9 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<ProactiveChatLogEntity>(e =>
         {
             e.HasKey(x => x.Id);
+            e.Property(x => x.DecisionSource).HasDefaultValue("llm_judge");
+            e.Property(x => x.DecisionPromptTokens).HasDefaultValue(0);
+            e.Property(x => x.DecisionCompletionTokens).HasDefaultValue(0);
             e.HasIndex(x => x.EvaluatedAt);
             e.HasIndex(x => new { x.GroupId, x.EvaluatedAt });
             e.HasIndex(x => new { x.SentMessageId, x.GroupId });
@@ -566,6 +572,9 @@ public class AppDbContext : DbContext
                 "ActivePerGroupPerMinute" INTEGER NOT NULL DEFAULT 3,
                 "ActivePerGroupPerDay" INTEGER NOT NULL DEFAULT 20,
                 "ActivePerAccountPerMinute" INTEGER NOT NULL DEFAULT 20,
+                "DecisionPath" TEXT NOT NULL DEFAULT 'llm',
+                "DecisionThreshold" REAL NOT NULL DEFAULT 0.5,
+                "DecisionModelJson" TEXT NOT NULL DEFAULT '',
                 "UpdatedAt" TEXT NOT NULL DEFAULT '0001-01-01 00:00:00'
             );
             """, ct);
@@ -589,7 +598,14 @@ public class AppDbContext : DbContext
                 "SentMessageId" TEXT,
                 "Model" TEXT,
                 "PromptTokens" INTEGER NOT NULL DEFAULT 0,
-                "CompletionTokens" INTEGER NOT NULL DEFAULT 0
+                "CompletionTokens" INTEGER NOT NULL DEFAULT 0,
+                "DecisionSource" TEXT NOT NULL DEFAULT 'llm_judge',
+                "DecisionModel" TEXT,
+                "DecisionProbability" REAL,
+                "DecisionThreshold" REAL,
+                "DecisionPromptTokens" INTEGER NOT NULL DEFAULT 0,
+                "DecisionCompletionTokens" INTEGER NOT NULL DEFAULT 0,
+                "DecisionJson" TEXT
             );
             """, ct);
         await Database.ExecuteSqlRawAsync(
@@ -602,7 +618,14 @@ public class AppDbContext : DbContext
         {
             "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DetailVersion\" INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"WindowSnapshotJson\" TEXT",
-            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"AiEvaluated\" INTEGER"
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"AiEvaluated\" INTEGER",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionSource\" TEXT NOT NULL DEFAULT 'llm_judge'",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionModel\" TEXT",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionProbability\" REAL",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionThreshold\" REAL",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionPromptTokens\" INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionCompletionTokens\" INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE \"ProactiveChatLogs\" ADD COLUMN \"DecisionJson\" TEXT"
         })
         {
             try { await Database.ExecuteSqlRawAsync(sql, ct); }
@@ -708,6 +731,18 @@ public class AppDbContext : DbContext
         }
         catch (Exception ex) when (ex.Message.Contains("duplicate column name"))
         {
+        }
+
+        // 决策模型通路：老库补 llm / 0.5 / 空连接配置，升级后默认行为零变化。
+        foreach (var sql in new[]
+        {
+            "ALTER TABLE \"ProactiveChatConfigs\" ADD COLUMN \"DecisionPath\" TEXT NOT NULL DEFAULT 'llm'",
+            "ALTER TABLE \"ProactiveChatConfigs\" ADD COLUMN \"DecisionThreshold\" REAL NOT NULL DEFAULT 0.5",
+            "ALTER TABLE \"ProactiveChatConfigs\" ADD COLUMN \"DecisionModelJson\" TEXT NOT NULL DEFAULT ''"
+        })
+        {
+            try { await Database.ExecuteSqlRawAsync(sql, ct); }
+            catch (Exception ex) when (ex.Message.Contains("duplicate column name")) { }
         }
 
         // 群级覆盖：NULL = 跟随全局，所以刻意不给默认值（给了 0 就变成"默认全群停用"）
