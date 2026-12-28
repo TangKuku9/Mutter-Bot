@@ -2,6 +2,16 @@ import { SECRET_MASK } from './aiConnections.js'
 
 export const DEFAULT_DECISION_MODEL = 'typesafe/jev-latest'
 export const DECISION_PROVIDER_LABEL = 'JEV / System One 决策协议'
+export const MAX_DECISION_KEY_CHARS = 512
+const decisionSourceLabels = { llm_judge: 'LLM 判定', decision_model: '决策模型', llm_fallback: '退回 LLM', shadow: '影子对照' }
+export const decisionSourceLabel = source => decisionSourceLabels[source] || source || '-'
+
+// 临界值保留原始精度，避免把低于阈值的概率显示成恰好达标。
+export function formatDecisionProbability(value, threshold) {
+  if (value == null || !Number.isFinite(Number(value))) return '—'
+  const p = Number(value), t = Number(threshold), text = p.toFixed(2)
+  return threshold != null && p !== t && text === t.toFixed(2) ? String(p) : text
+}
 
 export function originOf(value) {
   try {
@@ -87,6 +97,7 @@ export function decisionModelConnectionError(form, view) {
   if (!isHttpEndpoint(source.endpoint)) return '决策模型地址需为 http/https 绝对地址'
   if (!String(source.model ?? '').trim()) return '请填写决策模型名称'
   const key = String(source.apiKey ?? '').trim()
+  if (key.length > MAX_DECISION_KEY_CHARS) return `决策模型 API Key 不能超过 ${MAX_DECISION_KEY_CHARS} 个字符`
   const savedHasKey = (view?.apiKey || '').length > 0
   const sameOrigin = sameDecisionOrigin(source, view)
   if (!key) {
@@ -135,8 +146,8 @@ export function decisionModelTestTitle(result) {
 
 export function decisionModelTestDetail(result) {
   if (!result?.ok) return ''
-  const probability = Number(result.probability).toFixed(2)
-  const threshold = Number(result.threshold).toFixed(2)
+  const probability = formatDecisionProbability(result.probability, result.threshold)
+  const threshold = formatDecisionProbability(result.threshold)
   const parts = [`p=${probability} / 阈值 ${threshold}`]
   if (Number(result.images) > 0) parts.push(`含 ${Number(result.images)} 张测试图`)
   if (result.valueExpected != null && Number.isFinite(Number(result.valueExpected))) parts.push(`价值分 ${Number(result.valueExpected).toFixed(2)}`)

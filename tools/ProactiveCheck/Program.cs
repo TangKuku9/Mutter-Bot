@@ -2270,52 +2270,61 @@ using (var scope = sp.CreateScope())
     // 群记忆三个口返回的是裸 IActionResult，没有泛型 Result 可兜
     static object OkPayload(IActionResult r) => ((OkObjectResult)r).Value!;
 
+    async Task<ActionResult<ProactiveController.ProactiveConfigDto>> SaveGlobalAsync(ProactiveController.ProactiveConfigDto dto)
+    {
+        dto.UpdatedAt = ((ProactiveController.ProactiveConfigDto)Payload(await controller.GetConfig(default))).UpdatedAt;
+        return await controller.UpdateConfig(dto, default);
+    }
+
     await pdb.Database.ExecuteSqlRawAsync("DELETE FROM ProactiveChatLogs");
 
-    var put = await controller.UpdateConfig(new ProactiveController.ProactiveConfigDto
+    var put = await SaveGlobalAsync(new ProactiveController.ProactiveConfigDto
     {
-        Enabled = true, WindowSeconds = 1, ActivePerGroupPerMinute = 888, QuietStartHour = 99
-    }, default);
-    var putJson = JsonSerializer.Serialize(Payload(put), wire);
-    Check(putJson.Contains("\"windowSeconds\":15") && putJson.Contains("\"activePerGroupPerMinute\":20"),
+        Enabled = true, WindowSeconds = 1, ActivePerGroupPerMinute = 888, QuietStartHour = 99, QuietEndHour = -1
+    });
+    var putConfig = JsonSerializer.SerializeToElement(Payload(put), wire).GetProperty("config");
+    Check(putConfig.GetProperty("windowSeconds").GetInt32() == 15
+        && putConfig.GetProperty("activePerGroupPerMinute").GetInt32() == 20,
         "面板提交的越界值被服务端钳制后才落库");
-    Check(putJson.Contains("\"quietStartHour\":0"), "非法小时值退回 0 而不是写坏数据");
-    Check(!putJson.Contains("onfidence"), "面板契约里已经没有置信度这个旋钮");
+    Check(putConfig.GetProperty("quietStartHour").GetInt32() == 23
+        && putConfig.GetProperty("quietEndHour").GetInt32() == 0, "静默小时分别限制在 23 和 0 的边界");
+    Check(!putConfig.GetRawText().Contains("onfidence"), "面板契约里已经没有置信度这个旋钮");
     var got = await controller.GetConfig(default);
-    var gotJson = JsonSerializer.Serialize(Payload(got), wire);
-    Check(gotJson.Contains("\"enabled\":true") && gotJson.Contains("\"ceilingGroupPerDay\":1000"),
+    var gotConfig = JsonSerializer.SerializeToElement(Payload(got), wire);
+    Check(gotConfig.GetProperty("enabled").GetBoolean() && gotConfig.GetProperty("ceilingGroupPerDay").GetInt32() == 1000,
         "GET config 回读生效值并附带官方上限供表单约束");
-    Check(gotJson.Contains("\"maxAttachedImages\":3") && gotJson.Contains("\"historyMaxMessages\":8")
-        && gotJson.Contains("\"evalMaxTokens\":512"),
+    Check(gotConfig.GetProperty("maxAttachedImages").GetInt32() == 3
+        && gotConfig.GetProperty("historyMaxMessages").GetInt32() == 8
+        && gotConfig.GetProperty("evalMaxTokens").GetInt32() == ProactiveChatConfig.DefaultEvalMaxTokens,
         "附图/背景/输出三个新旋钮出现在面板契约里，且是择机自己的默认值");
-    Check(gotJson.Contains("\"ceilingAttachedImages\":10"),
+    Check(gotConfig.GetProperty("ceilingAttachedImages").GetInt32() == 10,
         "附图张数上限随契约下发，面板据此限制输入框");
-    Check(!gotJson.Contains("\"maxContextMessages\"") && !gotJson.Contains("\"maxTokens\""),
+    Check(!gotConfig.TryGetProperty("maxContextMessages", out _) && !gotConfig.TryGetProperty("maxTokens", out _),
         "择机配置契约里不再出现 AI 面板那两个字段（解耦后两者各管各的）");
 
     // 面板改成 0 张图必须能存住，否则「不看图」这个选择会被默认值悄悄顶掉
-    await controller.UpdateConfig(new ProactiveController.ProactiveConfigDto
+    await SaveGlobalAsync(new ProactiveController.ProactiveConfigDto
     {
         Enabled = true, MaxAttachedImages = 0, HistoryMaxMessages = 0
-    }, default);
+    });
     var zero = JsonSerializer.Serialize(Payload(await controller.GetConfig(default)), wire);
     Check(zero.Contains("\"maxAttachedImages\":0") && zero.Contains("\"historyMaxMessages\":0"),
         "附图 0 与背景 0 都存得住（0 是合法选择，不能被当成未填而回退默认值）");
 
     // 全局记忆注入开关必须穿过面板契约：前端关得掉，回读也拿得到生效值
-    var memOffJson = JsonSerializer.Serialize(Payload(await controller.UpdateConfig(
-        new ProactiveController.ProactiveConfigDto { Enabled = true, MemoryInjectionEnabled = false }, default)), wire);
+    var memOffJson = JsonSerializer.Serialize(Payload(await SaveGlobalAsync(
+        new ProactiveController.ProactiveConfigDto { Enabled = true, MemoryInjectionEnabled = false })), wire);
     Check(memOffJson.Contains("\"memoryInjectionEnabled\":false"), "全局记忆注入开关能关掉并经面板回读");
-    var memOnJson = JsonSerializer.Serialize(Payload(await controller.UpdateConfig(
-        new ProactiveController.ProactiveConfigDto { Enabled = true }, default)), wire);
+    var memOnJson = JsonSerializer.Serialize(Payload(await SaveGlobalAsync(
+        new ProactiveController.ProactiveConfigDto { Enabled = true })), wire);
     Check(memOnJson.Contains("\"memoryInjectionEnabled\":true"), "不传该字段时沿用默认开（老前端不会把记忆关掉）");
 
     // 择机联网开关必须穿过面板契约：打开能存住，老前端不传时保持默认关（不会静默开始花钱）
-    var searchOnJson = JsonSerializer.Serialize(Payload(await controller.UpdateConfig(
-        new ProactiveController.ProactiveConfigDto { Enabled = true, WebSearchEnabled = true }, default)), wire);
+    var searchOnJson = JsonSerializer.Serialize(Payload(await SaveGlobalAsync(
+        new ProactiveController.ProactiveConfigDto { Enabled = true, WebSearchEnabled = true })), wire);
     Check(searchOnJson.Contains("\"webSearchEnabled\":true"), "择机联网开关能经面板存住并回读");
-    var searchOffJson = JsonSerializer.Serialize(Payload(await controller.UpdateConfig(
-        new ProactiveController.ProactiveConfigDto { Enabled = true }, default)), wire);
+    var searchOffJson = JsonSerializer.Serialize(Payload(await SaveGlobalAsync(
+        new ProactiveController.ProactiveConfigDto { Enabled = true })), wire);
     Check(searchOffJson.Contains("\"webSearchEnabled\":false"), "不传该字段时沿用默认关（老前端不会静默打开联网）");
 
     // 群记忆面板契约：空壳、trim 落库、版本自增、截断、跨群隔离、清空
@@ -2445,10 +2454,10 @@ using (var scope = sp.CreateScope())
     Check(stJson.Contains("只收到 @ 事件") && stJson.Contains("GROUP_MESSAGE_CREATE"),
         "平台没下发全量事件时，状态直接给出排查方向而不是让人猜");
 
-    var eager = await controller.UpdateConfig(new ProactiveController.ProactiveConfigDto
+    var eager = await SaveGlobalAsync(new ProactiveController.ProactiveConfigDto
     {
         Enabled = true, Liveliness = 2, QuietStartHour = 1, QuietEndHour = 7
-    }, default);
+    });
     var eagerJson = JsonSerializer.Serialize(Payload(eager), wire);
     Check(eagerJson.Contains("\"liveliness\":2"), "发言倾向能从面板存住并回读生效值");
 

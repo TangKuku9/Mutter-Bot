@@ -6,7 +6,7 @@
         <p>观察群聊，在合适的时机自然接话。</p>
       </div>
       <div class="overview-actions">
-        <label class="overview-enable"><span>启用</span><el-switch :model-value="enabled" :disabled="!config || saving" aria-label="启用择机发言" @change="changeEnabled" /></label>
+        <label class="overview-enable"><span>启用</span><el-switch :model-value="enabled" :disabled="!config || saving || refreshing" aria-label="启用择机发言" @change="changeEnabled" /></label>
         <ParamHelpButton label="择机发言开关说明" @click="$emit('help')" />
         <el-button size="small" :loading="refreshing" :disabled="saving" @click="$emit('refresh')">刷新</el-button>
       </div>
@@ -18,7 +18,7 @@
     </div>
     <div v-if="dirty" class="overview-draft" role="status">
       <span>配置有未保存的修改，保存后生效</span>
-      <el-button type="primary" size="small" :loading="saving" :disabled="!config || refreshing" @click="$emit('save')">保存配置</el-button>
+      <el-button type="primary" size="small" :loading="saving" :disabled="!config || refreshing || saveConflict" @click="$emit('save')">保存配置</el-button>
     </div>
 
     <dl class="overview-metrics" aria-label="择机发言概览">
@@ -79,6 +79,7 @@ const props = defineProps({
   enabled: Boolean,
   dirty: Boolean,
   saving: Boolean,
+  saveConflict: Boolean,
   refreshing: Boolean,
   stale: Boolean
 })

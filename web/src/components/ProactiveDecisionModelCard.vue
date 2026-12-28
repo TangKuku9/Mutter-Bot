@@ -17,7 +17,7 @@
     <p v-if="loaded" class="decision-meta">已保存全局设置：<b>{{ decisionPathLabel(loaded.path) }}</b><template v-if="loaded.threshold != null"> · 通过阈值 {{ Number(loaded.threshold).toFixed(2) }}</template><span class="decision-meta-note">在「参数与预设」中按全局或分群调整</span></p>
 
     <el-alert v-if="loadError" type="warning" :closable="false" show-icon class="decision-alert">
-      <template #title>决策模型连接暂时无法读取。<el-button link type="primary" @click="refresh(true)">重试</el-button></template>
+      <template #title>决策模型连接暂时无法读取。<el-button link type="primary" @click="refresh()">重试</el-button></template>
     </el-alert>
     <el-alert v-else-if="saveConflict" type="warning" :closable="false" show-icon class="decision-alert">
       <template #title>决策模型连接已更新。重新读取会丢弃当前草稿。
@@ -143,14 +143,15 @@ const applyView = (data, preserveForm = false) => {
   const view = decisionModelView(data)
   // 保留草稿时也保留它对应的版本，避免探测后的回读让旧草稿通过保存检查。
   if (preserveForm && view.revision !== loaded.value?.revision) {
+    loaded.value = { ...loaded.value, path: view.path, threshold: view.threshold }
     saveConflict.value = true
     return
   }
   applyingView = true
   loaded.value = view
   saveConflict.value = false
-  originCleared = false
   if (!preserveForm) {
+    originCleared = false
     Object.assign(form, decisionModelFormFrom(view))
     keyInput.value?.hide?.()
   }
@@ -168,13 +169,13 @@ const revealKey = async () => {
 }
 
 async function refresh(force = false) {
-  if (!force && dirty.value) return
+  const preserveForm = !force && dirty.value
   loading.value = true
   try {
     await request.run(signal => api.get('/proactive/decision-model', { signal }), ({ data }) => {
       loadError.value = false
       testResult.value = null
-      applyView(data)
+      applyView(data, preserveForm)
     })
   } catch {
     if (!disposed) loadError.value = true

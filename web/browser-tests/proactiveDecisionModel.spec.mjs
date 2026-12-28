@@ -5,6 +5,7 @@ const ENDPOINT = 'https://decision.example.invalid/api/v1/decisions'
 
 function setupState() {
   return {
+    global: { ...defaultProactiveConfig(), enabled: true, updatedAt: '2026-12-15T08:00:00.1234567Z' },
     decision: {
       revision: 'initial', path: 'llm', threshold: 0.5, provider: 'jev', endpoint: ENDPOINT, apiKey: '********',
       model: 'typesafe/jev-latest', timeoutSeconds: 5, onFailure: 'fallback_llm', includeImages: false,
@@ -23,7 +24,18 @@ async function mockApi(page, state) {
     if (path === '/api/groups') return route.fulfill({ json: [{ groupOpenId: 'synthetic-group', name: '回归测试群', addedAt: '2026-12-01T00:00:00Z' }] })
     if (path === '/api/config/characters') return route.fulfill({ json: [] })
     if (path === '/api/proactive/config') {
-      return route.fulfill({ json: { ...defaultProactiveConfig(), enabled: true } })
+      if (method === 'PUT') {
+        const body = request.postDataJSON()
+        if (body.updatedAt !== state.global.updatedAt)
+          return route.fulfill({ status: 409, json: { error: '全局择机参数已更新' } })
+        state.decision.path = body.decisionPath
+        state.decision.threshold = body.decisionThreshold
+        state.global = { ...body, updatedAt: '2026-12-15T08:00:00.1234568Z' }
+        return route.fulfill({ json: { message: '配置已保存', config: state.global } })
+      }
+      return route.fulfill({ json: {
+        ...state.global, decisionPath: state.decision.path, decisionThreshold: state.decision.threshold
+      } })
     }
     if (path === '/api/proactive/status') {
       return route.fulfill({ json: {
@@ -71,9 +83,10 @@ async function mockApi(page, state) {
           })
         }
         state.writes.push(body)
+        if (!body.endpoint && !body.apiKey) state.rawKey = ''
         if (body.apiKey !== '********' && body.apiKey !== '') state.rawKey = body.apiKey
         state.decision = {
-          ...state.decision, ...body, apiKey: state.rawKey ? '********' : '', configured: true,
+          ...state.decision, ...body, apiKey: state.rawKey ? '********' : '', configured: !!state.rawKey,
           revision: `saved-${state.writes.length}`
         }
         return route.fulfill({ json: { message: '决策模型配置已保存', config: state.decision } })
@@ -211,6 +224,95 @@ test('读取失败可重试，已启用决策模型但连接不完整时给出�
   await expect(card.locator('.decision-alert')).toContainText('当前全局通路已选用决策模型，但连接配置不完整')
   await expect(card.locator('.decision-meta')).toContainText('决策模型先判')
   await expect(card.locator('.decision-validation')).toHaveCount(0)
+})
+
+test('切回 LLM 时同步全局通路，保留清空连接的草稿并允许保存', async ({ page }) => {
+  const state = setupState()
+  state.decision.path = 'decision_model'
+  await mockApi(page, state)
+  await page.goto('/#/proactive')
+  const card = page.locator('.proactive-decision-card')
+  const endpoint = card.locator('#decision-endpoint')
+  await expect(endpoint).toHaveValue(ENDPOINT)
+  await endpoint.fill('')
+  await expect(card.locator('.decision-validation')).toContainText('请先改回 LLM')
+  await page.getByText('更多判定与通道设置').click()
+  await page.locator('.proactive-parameters').getByText('只用 LLM', { exact: true }).click()
+  await page.getByRole('button', { name: '保存全局默认' }).click()
+  await expect(card.locator('.decision-meta')).toContainText('只用 LLM')
+  await expect(endpoint).toHaveValue('')
+  await expect(card.locator('#decision-api-key')).toHaveValue('')
+  await card.getByRole('button', { name: '保存连接' }).click()
+  await expect.poll(() => state.writes.length).toBe(1)
+  expect(state.writes[0]).toMatchObject({ endpoint: '', apiKey: '', revision: 'initial' })
+  expect(state.decision.configured).toBe(false)
+})
+
+test('全局版本冲突阻止两个保存入口，重读只丢弃全局草稿', async ({ page }) => {
+  const state = setupState()
+  state.decision.path = 'decision_model'
+  await mockApi(page, state)
+  await page.goto('/#/proactive')
+  const card = page.locator('.proactive-decision-card')
+  const model = card.locator('#decision-model-name')
+  const daily = page.locator('#proactive-global-daily')
+  const save = page.getByRole('button', { name: '保存全局默认' })
+  await expect(model).toHaveValue(state.decision.model)
+  await model.fill('my-draft')
+  await daily.fill('88')
+  await daily.press('Tab')
+  state.global = { ...state.global, updatedAt: '2026-12-15T08:00:00.1234568Z', maxGlobalPerDay: 99 }
+  state.decision.path = 'llm'
+  await save.click()
+  const conflict = page.locator('.global-conflict')
+  await expect(conflict).toBeVisible()
+  await expect(save).toBeDisabled()
+  await expect(page.getByRole('button', { name: '保存配置', exact: true })).toBeDisabled()
+  await expect(daily).toHaveValue('88')
+  await conflict.getByRole('button', { name: '重新读取全局参数' }).click()
+  await expect(conflict).toHaveCount(0)
+  await expect(daily).toHaveValue('99')
+  await expect(card.locator('.decision-meta')).toContainText('只用 LLM')
+  await expect(model).toHaveValue('my-draft')
+  expect(state.decision.path).toBe('llm')
+})
+
+test('超长密钥在页面上阻止测试与保存', async ({ page }) => {
+  const state = setupState()
+  await mockApi(page, state)
+  await page.goto('/#/proactive')
+  const card = page.locator('.proactive-decision-card')
+  await card.locator('#decision-api-key').fill('k'.repeat(513))
+  await expect(card.locator('.decision-validation')).toContainText('API Key 不能超过 512')
+  for (const name of ['保存连接', '测试决策模型'])
+    await expect(card.getByRole('button', { name, exact: true })).toBeDisabled()
+})
+
+test('聊天决策详情保留临界概率并区分各阶段用量', async ({ page }) => {
+  await mockApi(page, setupState())
+  const item = {
+    kind: 'decision', id: 77, decisionId: 77, createdAt: '2026-12-15T08:00:00Z',
+    groupId: 'synthetic-group', outcome: 'skipped_decision_declined', reason: '概率低于阈值'
+  }
+  await page.route('**/api/chat/timeline/latest*', route => route.fulfill({ json: {
+    items: [item], snapshot: '0:77', page: 1, hasMore: false, totalCount: 1
+  } }))
+  await page.route('**/api/chat/timeline/count*', route => route.fulfill({ json: { totalCount: 1 } }))
+  await page.route('**/api/chat/timeline/decisions/77', route => route.fulfill({ json: {
+    ...item, evaluatedAt: item.createdAt, messageCount: 2, decisionSource: 'decision_model',
+    decisionModel: 'jev-test', decisionPromptTokens: 123, decisionCompletionTokens: 45,
+    decisionProbability: 0.4999, decisionThreshold: 0.5, promptTokens: 0, completionTokens: 0,
+    speechPromptTokens: 0, speechCompletionTokens: 0
+  } }))
+  await page.goto('/#/chat')
+  await page.getByRole('button', { name: '查看原因' }).click()
+  const usage = page.locator('.chat-decision-drawer .detail-disclosure').filter({ hasText: '请求与用量' })
+  await usage.locator('summary').click()
+  await expect(usage).toContainText('jev-test')
+  await expect(usage).toContainText('0.4999 / 0.50')
+  await expect(usage).toContainText('123 Token / 45 Token')
+  for (const stage of ['写话', '改写'])
+    await expect(usage.locator('div').filter({ hasText: stage + '输入 / 输出' })).toContainText('0 Token / 0 Token')
 })
 
 for (const action of ['保存连接', '测试决策模型']) {

@@ -6,7 +6,7 @@ using Mutter.Core.Models.Config;
 namespace Mutter.Core.Services.DecisionModels;
 
 /// <summary>
-/// 决策模型编排器：Provider 路由、单次超时与失败归类、按连接熔断（连续 3 次失败歇 5 分钟）。
+/// 负责 Provider 路由、单次超时与失败归类。同一连接的正式和影子请求独立熔断（连续 3 次失败歇 5 分钟）。
 /// 不缓存、不自动重试：每次窗口内容都不同，失败由调用方按配置选择退回 LLM 或跳过。
 /// </summary>
 public sealed class DecisionModelService
@@ -24,7 +24,7 @@ public sealed class DecisionModelService
     private readonly IReadOnlyDictionary<string, IDecisionModelProvider> _providers;
     private readonly TimeProvider _clock;
     private readonly ILogger<DecisionModelService> _logger;
-    private readonly Dictionary<string, BreakerState> _breaker = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Connection, bool Shadow), BreakerState> _breaker = new();
     private readonly object _sync = new();
 
     public DecisionModelService(
@@ -39,12 +39,12 @@ public sealed class DecisionModelService
         providerId is not null && _providers.TryGetValue(providerId, out var provider) ? provider : null;
 
     /// <summary>连接是否完整且未被熔断：调用方可在抓取图片等重操作前先判断。</summary>
-    public bool CanAttempt(DecisionModelConfig config)
+    public bool CanAttempt(DecisionModelConfig config, bool isShadow = false)
     {
         var normalized = (config ?? new DecisionModelConfig()).Normalized();
         return normalized.IsConfigured
                && ResolveProvider(normalized.Provider) is not null
-               && !IsBreakerOpen(ConnectionKey(normalized));
+               && !IsBreakerOpen((ConnectionKey(normalized), isShadow));
     }
 
     /// <summary>实际调用一次决策模型；异常统一转换为失败结果，调用方取消原样抛出。</summary>
@@ -58,7 +58,7 @@ public sealed class DecisionModelService
         if (provider is null)
             return new(null, new DecisionFailure(DecisionFailureKind.NotConfigured, null, $"未知的决策模型 provider：{normalized.Provider}"));
 
-        var key = ConnectionKey(normalized);
+        var key = (ConnectionKey(normalized), request.IsShadow);
         if (!request.IsProbe && IsBreakerOpen(key))
             return new(null, new DecisionFailure(DecisionFailureKind.CircuitOpen, null, "决策模型连续失败，熔断中"));
 
@@ -103,7 +103,7 @@ public sealed class DecisionModelService
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
     }
 
-    private bool IsBreakerOpen(string key)
+    private bool IsBreakerOpen((string Connection, bool Shadow) key)
     {
         lock (_sync)
         {
@@ -118,19 +118,15 @@ public sealed class DecisionModelService
         }
     }
 
-    private void RecordSuccess(string key)
+    private void RecordSuccess((string Connection, bool Shadow) key)
     {
         lock (_sync)
         {
-            if (_breaker.TryGetValue(key, out var state))
-            {
-                state.ConsecutiveFailures = 0;
-                state.Tripped = false;
-            }
+            _breaker.Remove(key);
         }
     }
 
-    private void RecordFailure(string key)
+    private void RecordFailure((string Connection, bool Shadow) key)
     {
         lock (_sync)
         {

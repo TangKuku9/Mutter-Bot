@@ -184,7 +184,8 @@ public sealed class ProactiveWorkflow : IAsyncDisposable
             case DecisionModelConfig.PathShadow:
                 // 影子结果只用于留痕，不等待它来判定、改写或投递。
                 evaluation.Decision = new DecisionTrace(ProactiveDecisionSources.Shadow, Provider: config.DecisionModel.Provider,
-                    Threshold: config.DecisionThreshold, Pending: TrackShadow(EvaluateShadowAsync(window, config, history, nowUtc, ct)));
+                    Threshold: config.DecisionThreshold, Pending: TrackShadow(EvaluateShadowAsync(window, config, history,
+                        context.FallbackSenderNames, nowUtc, ct)));
                 await RunLlmJudgeAsync(window, config, recordWindow, evaluation, context, history, nowUtc, ct, aiToken);
                 return;
             default:
@@ -202,7 +203,7 @@ public sealed class ProactiveWorkflow : IAsyncDisposable
         evaluation.Decision = new DecisionTrace(ProactiveDecisionSources.DecisionModel,
             Provider: config.DecisionModel.Provider, Threshold: threshold);
 
-        var request = await BuildDecisionRequestAsync(window, config, history, nowUtc, aiToken);
+        var request = await BuildDecisionRequestAsync(window, config, history, context.FallbackSenderNames, nowUtc, aiToken);
         DecisionModelOutcome decision;
         try
         {
@@ -230,7 +231,7 @@ public sealed class ProactiveWorkflow : IAsyncDisposable
             var data = new ProactiveVerdict { Reason = ProactiveDecisionQuestions.DescribeDecline(verdict, threshold) };
             await WriteLogAsync(window,
                 new LogNote(ProactiveOutcomes.SkippedDecisionDeclined, data,
-                    Detail: $"p={verdict.SpeakProbability.ToString("0.000", CultureInfo.InvariantCulture)} < {threshold.ToString("0.00", CultureInfo.InvariantCulture)}",
+                    Detail: $"p={ProactiveDecisionQuestions.FormatProbability(verdict.SpeakProbability, threshold, 3)} < {threshold.ToString("0.00", CultureInfo.InvariantCulture)}",
                     ImageCount: request.Images.Count, Decision: baseTrace, DiagnosticsKnown: true), ct, recordWindow, aiEvaluated: true);
             return;
         }
@@ -294,14 +295,15 @@ public sealed class ProactiveWorkflow : IAsyncDisposable
     }
 
     private async Task<DecisionTrace> EvaluateShadowAsync(ProactiveWindow window, ProactiveChatConfig config,
-        IReadOnlyList<(string Role, string Content)> history, DateTime nowUtc, CancellationToken ct)
+        IReadOnlyList<(string Role, string Content)> history, IReadOnlySet<string>? fallbackSenderNames,
+        DateTime nowUtc, CancellationToken ct)
     {
         // 跟随队列抢占和宿主停机，单次超时由 Provider 负责。不改共享 AI 作用域的阶段和预算。
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
         try
         {
-            var request = await BuildDecisionRequestAsync(window, config, history, nowUtc, lifetime.Token)
-                with { IsShadow = true };
+            var request = await BuildDecisionRequestAsync(window, config, history, fallbackSenderNames,
+                nowUtc, lifetime.Token, isShadow: true);
             var outcome = await _decisionModels.DecideAsync(config.DecisionModel, request, lifetime.Token);
             return ReadDecision(config, outcome, ProactiveDecisionSources.Shadow, request.Images.Count).Trace;
         }
@@ -571,43 +573,29 @@ public sealed class ProactiveWorkflow : IAsyncDisposable
     };
 
     private async Task<DecisionRequest> BuildDecisionRequestAsync(ProactiveWindow window, ProactiveChatConfig config,
-        IReadOnlyList<(string Role, string Content)> history, DateTime nowUtc, CancellationToken ct)
+        IReadOnlyList<(string Role, string Content)> history, IReadOnlySet<string>? fallbackSenderNames,
+        DateTime nowUtc, CancellationToken ct, bool isShadow = false)
     {
-        var kept = await ResolveDecisionImagesAsync(window, config, ct);
-        if (kept.Count == 0)
-            return new DecisionRequest(ProactiveDecisionStateBuilder.Build(window, history, nowUtc),
-                ProactiveDecisionQuestions.Build(config.Liveliness));
-
-        var state = ProactiveDecisionStateBuilder.Build(window, history, nowUtc, BuildDecisionImageMap(kept));
-        // 文本窗口预算可能裁掉较早的消息；只为仍留在状态里的消息保留图片编号。
-        var referenced = state.Window
-            .Where(m => m.ImageIndexes is { Count: > 0 })
-            .SelectMany(m => m.ImageIndexes!)
-            .Distinct().OrderBy(i => i).ToList();
-        if (referenced.Count == 0)
-            return new DecisionRequest(ProactiveDecisionStateBuilder.Build(window, history, nowUtc),
-                ProactiveDecisionQuestions.Build(config.Liveliness));
-        if (referenced.Count != kept.Count)
+        // 按文本预算确定窗口后再下载图片，已裁掉的消息不占张数或字节预算。
+        var state = ProactiveDecisionStateBuilder.Build(window, history, nowUtc, fallbackSenderNames: fallbackSenderNames);
+        var kept = await ResolveDecisionImagesAsync(window, state.Window.Count, config, isShadow, ct);
+        if (kept.Count > 0)
+            state = ProactiveDecisionStateBuilder.WithImages(state, window, BuildDecisionImageMap(kept));
+        return new DecisionRequest(state, ProactiveDecisionQuestions.Build(config.Liveliness, withImages: kept.Count > 0))
         {
-            kept = referenced.Select(index => kept[index - 1]).ToList();
-            state = ProactiveDecisionStateBuilder.Build(window, history, nowUtc, BuildDecisionImageMap(kept));
-        }
-
-        var images = kept.Select(item => new DecisionImage(item.Image.MimeType, item.Image.Data)).ToList();
-        return new DecisionRequest(state, ProactiveDecisionQuestions.Build(config.Liveliness, withImages: true))
-        {
-            Images = images
+            IsShadow = isShadow,
+            Images = kept.Select(item => new DecisionImage(item.Image.MimeType, item.Image.Data)).ToList()
         };
     }
 
     private async Task<List<(string Url, AiResolvedImage Image)>> ResolveDecisionImagesAsync(
-        ProactiveWindow window, ProactiveChatConfig config, CancellationToken ct)
+        ProactiveWindow window, int messageCount, ProactiveChatConfig config, bool isShadow, CancellationToken ct)
     {
         if (!config.DecisionModel.IncludeImages || config.MaxAttachedImages <= 0
-            || !_decisionModels.CanAttempt(config.DecisionModel))
+            || !_decisionModels.CanAttempt(config.DecisionModel, isShadow))
             return [];
         var limit = Math.Min(config.MaxAttachedImages, DecisionRequest.MaxImages);
-        var urls = window.CollectImages(limit).Distinct(StringComparer.Ordinal).ToList();
+        var urls = window.CollectImages(limit, messageCount).Reverse().Distinct(StringComparer.Ordinal).ToList();
         if (urls.Count == 0) return [];
         var resolved = await Task.WhenAll(urls.Select(url => _imageResolver.ResolveAsync(url, ct)));
         var keep = new List<(string Url, AiResolvedImage Image)>(urls.Count);
@@ -625,6 +613,7 @@ public sealed class ProactiveWorkflow : IAsyncDisposable
             total += image.Data.Length;
             keep.Add((urls[i], image));
         }
+        keep.Reverse(); // 最新图片优先占用预算，发送及编号仍按时间正序。
         return keep;
     }
 

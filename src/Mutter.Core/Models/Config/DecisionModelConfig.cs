@@ -86,9 +86,9 @@ public record DecisionModelConfig
     public DecisionModelConfig Normalized() => this with
     {
         Provider = NormalizeProvider(Provider),
-        Endpoint = TrimTo((Endpoint ?? string.Empty).Trim(), MaxEndpointChars),
-        ApiKey = TrimTo((ApiKey ?? string.Empty).Trim(), MaxApiKeyChars),
-        Model = TrimTo((Model ?? string.Empty).Trim(), MaxModelChars),
+        Endpoint = (Endpoint ?? string.Empty).Trim(),
+        ApiKey = (ApiKey ?? string.Empty).Trim(),
+        Model = (Model ?? string.Empty).Trim(),
         TimeoutSeconds = Math.Clamp(TimeoutSeconds, 1, CeilingTimeoutSeconds),
         OnFailure = NormalizeFailurePolicy(OnFailure),
         Revision = Revision ?? string.Empty
@@ -101,9 +101,9 @@ public record DecisionModelConfig
         {
             var normalized = Normalized();
             return IsValidProvider(normalized.Provider)
-                   && IsHttpEndpoint(normalized.Endpoint)
-                   && !string.IsNullOrWhiteSpace(normalized.ApiKey)
-                   && !string.IsNullOrWhiteSpace(normalized.Model);
+                   && normalized.Endpoint.Length <= MaxEndpointChars && IsHttpEndpoint(normalized.Endpoint)
+                   && normalized.ApiKey.Length is > 0 and <= MaxApiKeyChars
+                   && normalized.Model.Length is > 0 and <= MaxModelChars;
         }
     }
 

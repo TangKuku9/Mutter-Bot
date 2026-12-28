@@ -124,7 +124,8 @@ public class ProactiveController : ControllerBase
         public int ActivePerGroupPerMinute { get; set; } = 3;
         public int ActivePerGroupPerDay { get; set; } = 20;
         public int ActivePerAccountPerMinute { get; set; } = 20;
-        public DateTime UpdatedAt { get; set; }
+        /// <summary>原样回传 GET 中的时间戳，包括尚未保存时的最小时间值。</summary>
+        public DateTime? UpdatedAt { get; set; }
 
         /// <summary>官方频控上限，供面板把输入框的 max 对齐。</summary>
         public int CeilingGroupPerMinute { get; set; } = ProactiveChatConfig.CeilingGroupPerMinute;
@@ -156,9 +157,12 @@ public class ProactiveController : ControllerBase
     [HttpPut("config")]
     public async Task<ActionResult<ProactiveConfigDto>> UpdateConfig([FromBody] ProactiveConfigDto dto, CancellationToken ct)
     {
-        var current = await _configRepo.GetProactiveConfigAsync(ct);
         if (dto.DecisionPath is not null && !DecisionModelConfig.IsValidPath(dto.DecisionPath))
             return BadRequest(new { error = "未知的发言决策通路" });
+        await using var transaction = await _db.Database.BeginTransactionAsync(ct);
+        var current = await _configRepo.GetProactiveConfigAsync(ct);
+        if (dto.UpdatedAt != current.UpdatedAt)
+            return Conflict(new { error = "全局择机参数已更新，请重新读取后再保存" });
         var config = new ProactiveChatConfig
         {
             Enabled = dto.Enabled,
@@ -191,6 +195,7 @@ public class ProactiveController : ControllerBase
 
         await _configRepo.SaveProactiveConfigAsync(config, ct);
         var saved = await _configRepo.GetProactiveConfigAsync(ct);
+        await transaction.CommitAsync(ct);
 
         return Ok(new { message = saved.Enabled ? "择机发言配置已保存（已开启）" : "择机发言配置已保存（当前为关闭）", Config = ToDto(saved) });
     }
@@ -199,6 +204,9 @@ public class ProactiveController : ControllerBase
     {
         /// <summary>保存连接时回传读取到的版本，防止旧表单覆盖更新。</summary>
         public string? Revision { get; set; }
+
+        /// <summary>同时写入通路或阈值时，需回传读取时的全局参数版本。</summary>
+        public DateTime? GlobalUpdatedAt { get; set; }
 
         /// <summary>省略（null）时保持已保存的全局通路，供只保存连接的客户端使用。</summary>
         public string? Path { get; set; }
@@ -234,6 +242,8 @@ public class ProactiveController : ControllerBase
         var current = await _configRepo.GetProactiveConfigAsync(ct);
         if (dto.Revision != current.DecisionModel.Revision)
             return Conflict(new { error = "决策模型连接已更新，请重新读取后再保存" });
+        if ((dto.Path is not null || dto.Threshold.HasValue) && dto.GlobalUpdatedAt != current.UpdatedAt)
+            return Conflict(new { error = "全局择机参数已更新，请重新读取后再保存" });
 
         var error = TryResolveDecisionModelInput(dto, current, out var path, out var threshold, out var model);
         if (error is not null) return BadRequest(new { error });
@@ -341,6 +351,7 @@ public class ProactiveController : ControllerBase
         return new DecisionModelDto
         {
             Revision = model.Revision,
+            GlobalUpdatedAt = config.UpdatedAt,
             Path = config.DecisionPath,
             Threshold = config.DecisionThreshold,
             Provider = model.Provider,
@@ -374,6 +385,10 @@ public class ProactiveController : ControllerBase
         var endpoint = (dto.Endpoint ?? string.Empty).Trim();
         var modelName = (dto.Model ?? string.Empty).Trim();
         var submittedKey = (dto.ApiKey ?? string.Empty).Trim();
+        if (submittedKey.Length > DecisionModelConfig.MaxApiKeyChars)
+            return $"决策模型 API Key 不能超过 {DecisionModelConfig.MaxApiKeyChars} 个字符";
+        if (endpoint.Length > DecisionModelConfig.MaxEndpointChars || modelName.Length > DecisionModelConfig.MaxModelChars)
+            return $"决策模型地址最多 {DecisionModelConfig.MaxEndpointChars} 个字符，模型名称最多 {DecisionModelConfig.MaxModelChars} 个字符";
         var includeImages = dto.IncludeImages ?? current.IncludeImages;
 
         // 留在 LLM 通路时允许连接留空（或清空），方便先保存阈值/失败策略，稍后再接入决策模型。

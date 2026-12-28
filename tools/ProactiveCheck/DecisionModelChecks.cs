@@ -16,6 +16,7 @@ using Mutter.Infrastructure.Repositories;
 using Mutter.Infrastructure.Services;
 using Mutter.Web.Controllers;
 using Mutter.Web.Models;
+using Mutter.Web.Services;
 using SkiaSharp;
 
 internal static partial class RuntimeChecks
@@ -128,7 +129,9 @@ internal static partial class RuntimeChecks
     private static async Task<IActionResult> SaveCurrentDecisionModelAsync(
         ProactiveController controller, ProactiveController.DecisionModelDto dto)
     {
-        dto.Revision = (await ReadDecisionModelAsync(controller)).Revision;
+        var view = await ReadDecisionModelAsync(controller);
+        dto.Revision = view.Revision;
+        dto.GlobalUpdatedAt = view.GlobalUpdatedAt;
         return await controller.UpdateDecisionModel(dto, default);
     }
 
@@ -1178,6 +1181,7 @@ internal static partial class RuntimeChecks
         // 旧前端全量保存不带新字段：保持已存通路/阈值/连接不变。
         var legacySave = await controller.UpdateConfig(new ProactiveController.ProactiveConfigDto
         {
+            UpdatedAt = stored.UpdatedAt,
             Enabled = true, QuietStartHour = 0, QuietEndHour = 0
         }, default);
         Require(legacySave.Result is OkObjectResult, "旧客户端全量保存全局配置成功");
@@ -1199,6 +1203,7 @@ internal static partial class RuntimeChecks
         Require(stored.DecisionPath == DecisionModelConfig.PathDecisionModel, "非法通路拒绝后不改变已保存值");
         var clampedSave = await controller.UpdateConfig(new ProactiveController.ProactiveConfigDto
         {
+            UpdatedAt = stored.UpdatedAt,
             Enabled = true, QuietStartHour = 0, QuietEndHour = 0,
             DecisionPath = DecisionModelConfig.PathShadow, DecisionThreshold = 1.5
         }, default);
@@ -1730,6 +1735,12 @@ internal static partial class RuntimeChecks
                 && log.PromptTokens == 200 && log.CompletionTokens == 20
                 && log.SpeechPromptTokens == 30 && log.SpeechCompletionTokens == 5,
                 "决策模型通路联网改写分别记录决策、写话与改写三阶段用量");
+            using var scope = env.Services.CreateScope();
+            var detail = await new ChatTimelineReader(scope.ServiceProvider.GetRequiredService<AppDbContext>()).DecisionAsync(log.Id);
+            Require(detail is { DecisionSource: ProactiveDecisionSources.DecisionModel, DecisionModel: "jev-test",
+                DecisionProbability: 0.9, DecisionThreshold: 0.5, DecisionPromptTokens: 123, DecisionCompletionTokens: 45,
+                PromptTokens: 200, CompletionTokens: 20, SpeechPromptTokens: 30, SpeechCompletionTokens: 5 },
+                "聊天决策详情展示同一条留痕的决策、写话与改写三段用量");
         }
     }
 

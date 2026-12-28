@@ -5,7 +5,7 @@ import { SECRET_MASK } from '../src/aiConnections.js'
 import {
   decisionModelConnectionError, decisionModelDirty, decisionModelFormFrom, decisionModelPayload,
   decisionModelSaveError, decisionModelTargetChanged, decisionModelTestDetail, decisionModelTestTitle,
-  decisionModelView, hasSavedDecisionConnection, originOf, sameDecisionOrigin
+  decisionModelView, formatDecisionProbability, hasSavedDecisionConnection, MAX_DECISION_KEY_CHARS, originOf, sameDecisionOrigin
 } from '../src/proactiveDecisionModel.js'
 
 test('运行面板能区分决策、写话、影子和对应的结果', () => {
@@ -104,6 +104,23 @@ test('连接校验覆盖地址、模型、超时、失败策略与未保存密�
   assert.equal(decisionModelConnectionError({
     ...decisionModelFormFrom(fresh), endpoint: 'https://router.example.invalid/api/v1/decisions'
   }, fresh), '请填写决策模型 API Key')
+})
+
+test('保存和测试共用密钥长度限制，禁止静默截断', () => {
+  const view = savedView()
+  const form = { ...decisionModelFormFrom(view), apiKey: 'k'.repeat(MAX_DECISION_KEY_CHARS) }
+  for (const validate of [decisionModelConnectionError, decisionModelSaveError]) {
+    assert.equal(validate(form, view), '')
+    assert.match(validate({ ...form, apiKey: form.apiKey + 'x' }, view), /API Key 不能超过 512/)
+  }
+})
+
+test('临界概率与阈值的显示能够区分低于、等于和高于', () => {
+  assert.equal(formatDecisionProbability(null, 0.5), '—')
+  assert.equal(formatDecisionProbability(0.5, 0.5), '0.50')
+  assert.equal(formatDecisionProbability(0.50001, 0.5), '0.50001')
+  assert.match(decisionModelTestDetail({ ok: true, probability: 0.4999, threshold: 0.5 }),
+    /^p=0\.4999 \/ 阈值 0\.50/)
 })
 
 test('LLM 通路允许留空清除连接；启用决策模型时必须填写完整', () => {

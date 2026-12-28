@@ -45,35 +45,33 @@ public sealed class ProactiveDecisionStateBuilder
         ProactiveWindow window,
         IReadOnlyList<(string Role, string Content)> history,
         DateTime utcNow,
-        IReadOnlyDictionary<string, int>? imageIndexes = null)
+        IReadOnlyDictionary<string, int>? imageIndexes = null,
+        IReadOnlySet<string>? fallbackSenderNames = null)
     {
+        // 原始窗口与历史仍用于本地去重和写话。外部决策只使用本次请求内的临时称呼。
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        string Speaker(string name, bool isId = false)
+        {
+            if (aliases.TryGetValue(name, out var alias)) return alias;
+            if (!isId && fallbackSenderNames?.Contains(name) != true) return name;
+            alias = $"成员{aliases.Count + 1}";
+            aliases.Add(name, alias);
+            return alias;
+        }
+
         var messages = new List<ProactiveDecisionMessage>();
         var windowChars = 0;
         for (var i = window.Messages.Count - 1; i >= 0; i--)
         {
             var m = window.Messages[i];
-            var speaker = Truncate(Collapse(m.SenderName), MaxSpeakerChars);
+            var speaker = Truncate(Collapse(Speaker(m.SenderName, m.SenderNameIsId)), MaxSpeakerChars);
             var text = Truncate(Collapse(m.Text), MaxMessageChars);
             var cost = speaker.Length + text.Length;
             if (messages.Count > 0 && windowChars + cost > MaxWindowChars) break;
             var secondsAgo = m.UtcAt == default
                 ? 0
                 : (int)Math.Clamp((utcNow - m.UtcAt).TotalSeconds, 0, int.MaxValue);
-            IReadOnlyList<int>? indexes = null;
-            if (imageIndexes is { Count: > 0 } && m.ImageUrls is { Count: > 0 })
-            {
-                var found = new List<int>();
-                foreach (var url in m.ImageUrls)
-                    if (url is not null && imageIndexes.TryGetValue(url, out var index)
-                        && index > 0 && !found.Contains(index))
-                        found.Add(index);
-                if (found.Count > 0)
-                {
-                    found.Sort();
-                    indexes = found;
-                }
-            }
-            messages.Add(new ProactiveDecisionMessage(speaker, text, m.ImageUrls is { Count: > 0 }, secondsAgo, indexes));
+            messages.Add(new ProactiveDecisionMessage(speaker, text, m.ImageUrls is { Count: > 0 }, secondsAgo));
             windowChars += cost;
         }
         messages.Reverse();
@@ -82,7 +80,14 @@ public sealed class ProactiveDecisionStateBuilder
         var backgroundChars = 0;
         for (var i = history.Count - 1; i >= 0 && background.Count < MaxBackgroundLines; i--)
         {
-            var line = Truncate(Collapse(history[i].Content), MaxMessageChars * 2);
+            var (role, content) = history[i];
+            // ContextBuilder 的用户行格式为「[昵称]: 正文」。只替换署名，不改消息正文。
+            if (role == "user" && content.StartsWith('['))
+            {
+                var end = content.IndexOf("]: ", StringComparison.Ordinal);
+                if (end > 0) content = "[" + Speaker(content[1..end]) + content[end..];
+            }
+            var line = Truncate(Collapse(content), MaxMessageChars * 2);
             if (line.Length == 0) continue;
             if (background.Count > 0 && backgroundChars + line.Length > MaxBackgroundChars) break;
             background.Add(line);
@@ -90,8 +95,24 @@ public sealed class ProactiveDecisionStateBuilder
         }
         background.Reverse();
 
-        var note = messages.Any(m => m.ImageIndexes is { Count: > 0 }) ? StateNoteWithImages : StateNote;
-        return new ProactiveDecisionState(ProactivePrompts.NowText(utcNow), note, messages, background);
+        var state = new ProactiveDecisionState(ProactivePrompts.NowText(utcNow), StateNote, messages, background);
+        return imageIndexes is { Count: > 0 } ? WithImages(state, window, imageIndexes) : state;
+    }
+
+    public static ProactiveDecisionState WithImages(ProactiveDecisionState state, ProactiveWindow window,
+        IReadOnlyDictionary<string, int> imageIndexes)
+    {
+        var messages = state.Window.ToArray();
+        var start = window.Messages.Count - messages.Length;
+        for (var i = 0; i < messages.Length; i++)
+        {
+            if (window.Messages[start + i].ImageUrls is not { Count: > 0 } urls) continue;
+            var indexes = urls.Where(url => url is not null).Select(url => imageIndexes.GetValueOrDefault(url))
+                .Where(index => index > 0).Distinct().Order().ToArray();
+            if (indexes.Length > 0) messages[i] = messages[i] with { ImageIndexes = indexes };
+        }
+        return messages.Any(m => m.ImageIndexes is not null)
+            ? state with { Window = messages, Note = StateNoteWithImages } : state;
     }
 
     private static string Collapse(string? text) =>
@@ -163,9 +184,17 @@ public static class ProactiveDecisionQuestions
             : key.Length <= 60 ? key : key[..60];
     }
 
+    public static string FormatProbability(double probability, double threshold, int decimals = 2)
+    {
+        var format = $"F{decimals}";
+        var text = probability.ToString(format, CultureInfo.InvariantCulture);
+        return probability != threshold && text == threshold.ToString(format, CultureInfo.InvariantCulture)
+            ? probability.ToString("R", CultureInfo.InvariantCulture) : text;
+    }
+
     public static string DescribeDecline(ProactiveDecisionVerdict verdict, double threshold)
     {
-        var p = verdict.SpeakProbability.ToString("0.00", CultureInfo.InvariantCulture);
+        var p = FormatProbability(verdict.SpeakProbability, threshold);
         var t = threshold.ToString("0.00", CultureInfo.InvariantCulture);
         return $"决策模型：{BlockerLabel(verdict.Blocker)}（p={p} < {t}）";
     }
