@@ -198,7 +198,8 @@ test('决策留痕读取失败显示页内错误与重试，不把旧表当成�
     '/api/groups/quotas': [],
     '/api/config/characters': [],
     '/api/proactive/config': { ...defaultProactiveConfig(), enabled: true },
-    '/api/proactive/status': { enabled: true, participatingGroups: 1, todaySent: 0, todayDecisions: 0, pendingWindows: [], quotas: [] },
+    '/api/proactive/status': { enabled: true, participatingGroups: 1, todaySent: 0, todayDecisions: 0, todayDecisionModelDeclined: 0, pendingWindows: [], quotas: [] },
+    '/api/proactive/decision-model': { path: 'llm', threshold: 0.5, provider: 'jev', endpoint: '', apiKey: '', model: 'typesafe/jev-latest', timeoutSeconds: 5, onFailure: 'fallback_llm', includeImages: false, verifiedAt: null, configured: false },
     '/api/proactive/presets': [],
     '/api/proactive/groups/synthetic-group/config': { isEnabled: true, enabled: true, memoryAllowed: true, overrides: {} }
   }

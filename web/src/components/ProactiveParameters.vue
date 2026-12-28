@@ -61,7 +61,7 @@
     <p v-if="invalidField" class="parameter-validation" role="alert">请填写有效的{{ invalidField }}后再保存。</p>
     <footer class="parameter-footer"><div class="save-status" aria-live="polite"><span :class="{ dirty: currentDirty }"></span>{{ !ready ? '等待配置读取' : currentDirty ? '当前范围有修改未保存' : '当前设置已保存' }}<small v-if="otherDraftCount">另有 {{ otherDraftCount }} 个群保留草稿</small></div>
       <div class="parameter-actions"><el-button v-if="currentDirty" link :disabled="busy" @click="discardCurrent">撤销修改</el-button><el-button v-if="!isGlobal" :disabled="!ready || busy || !customCount" @click="resetOpen = true">全部跟随全局</el-button>
-        <el-button type="primary" :loading="isGlobal ? savingGlobal : savingGroup" :disabled="!ready || busy || !currentDirty || !!invalidField" @click="saveCurrent">{{ isGlobal ? '保存全局默认' : '保存本群设置' }}</el-button></div>
+        <el-button type="primary" :loading="isGlobal ? savingGlobal : savingGroup" :disabled="!ready || busy || !currentDirty || !!invalidField || (isGlobal && globalConflict)" @click="saveCurrent">{{ isGlobal ? '保存全局默认' : '保存本群设置' }}</el-button></div>
     </footer>
   </el-card>
 
@@ -104,7 +104,7 @@ import { LatestRequest } from '../latestRequest'
 import { proactiveFields, copy, parameterValue, hasOverride, overrideCount, onlyParameters, changeParameter, applyParameterPreset, effectiveParameters, draftSignature, parameterText, defaultProactiveConfig, invalidParameterField, sortPresets } from '../proactiveParameters'
 import ProactiveParameterField from './ProactiveParameterField.vue'
 
-const props = defineProps({ globalConfig: { type: Object, required: true }, savedGlobal: Object, savingGlobal: Boolean, refreshing: Boolean, dirtyGlobal: Boolean })
+const props = defineProps({ globalConfig: { type: Object, required: true }, savedGlobal: Object, savingGlobal: Boolean, refreshing: Boolean, dirtyGlobal: Boolean, globalConflict: Boolean })
 const emit = defineEmits(['update:globalConfig', 'change-global', 'save-global', 'reset-global', 'dirty-groups', 'groups-changed'])
 const scope = ref(''), groups = ref([]), groupStates = reactive({}), groupsLoading = ref(false), groupsError = ref(false)
 const groupLoading = ref(false), groupError = ref(false), savingGroup = ref(false)

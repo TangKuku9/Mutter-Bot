@@ -53,7 +53,7 @@ public class AiChatService : IAiChatService
             messages[^1] = messages[^1] with { Images = await ResolveImagesAsync(imageUrls, ct) };
 
         return operation.WithUsage(await SendAsync(new AiChatRequest(systemPrompt, messages,
-            FormatSearchReply: formatSearchReply), config with { }, ct));
+            FormatSearchReply: formatSearchReply, SearchInput: ConversationTurnScope.Current?.SearchInput), config with { }, ct));
     }
 
     public async Task<AiChatResponse> ChatReplyAsync(string systemPrompt, List<(string Role, string Content)> history,
@@ -241,7 +241,9 @@ public class AiChatService : IAiChatService
             wantsSearch = false;
         var strategy = wantsSearch ? ResolveConfiguredStrategy(config) : null;
 
-        if (strategy is null)
+        // DeepSeek 联网工具与 JSON 输出互斥，保留调用方要求的结构化格式。
+        if (strategy is null || (strategy.Shape == AiProviderPreset.DeepSeekSearch
+            && request.ResponseFormat is not (null or "" or "text")))
             return await SendSingleAsync(request, config, AiSearchStrategy.CompatNoSearch, ct);
 
         if (!request.HasImages)
@@ -379,9 +381,10 @@ public class AiChatService : IAiChatService
             suffix += "\n用户明确想看图。优先检索并引用能展示该主体的真实来源页，例如图集、百科条目或官方介绍。";
         var searchRequest = request with { SystemPrompt = request.SystemPrompt + suffix };
         var response = await SendSingleAsync(searchRequest, config, strategy, ct);
-        var image = _groundedPreviewImages is not null && !string.IsNullOrWhiteSpace(response.Content)
-            ? await _groundedPreviewImages.FindAsync(response.GroundedUrls, ct)
-            : null;
+        var image = response.GroundedImage;
+        if (_groundedPreviewImages is not null && !string.IsNullOrWhiteSpace(response.Content))
+            image = image is null ? await _groundedPreviewImages.FindAsync(response.GroundedUrls, ct)
+                : await _groundedPreviewImages.WithDimensionsAsync(image, ct);
         if (SearchReplyMarkdown.Create(response, response.GroundedUrls, image) is { } formatted)
         {
             response.Content = formatted.PlainText;
@@ -411,30 +414,40 @@ public class AiChatService : IAiChatService
         };
         if (config.WebSearchImageMode == AiConfig.WebSearchImageModeOff && request.HasImages)
             return (null, true);
+        var deepSeek = config.ExternalSearch.Provider == "deepseek";
+        var imageQuery = WebSearchTrigger.IsImageQuery(request.SearchText)
+            || (deepSeek && AiCallScope.Current?.Purpose == "command-search"
+                && request.SearchText.EndsWith("图片", StringComparison.Ordinal));
         if (string.IsNullOrWhiteSpace(request.SearchQuery)
             && !WebSearchTrigger.ShouldSearch(request.SearchText, request.HasImages, intent)
-            && !(request.FormatSearchReply && WebSearchTrigger.IsImageQuery(request.SearchText)))
+            && !((request.FormatSearchReply || deepSeek) && imageQuery))
             // 外搜是首选通道：它判定“不需要检索”时，内建通道也不能自行搜一遍。
             return (null, true);
 
-        // 带图先提炼画面与检索词：图片本身不能发给搜索服务，用户原话也未必包含图里实体。
-        // 第二阶段仍保留原图并附加检索资料，模型可以在同一次回答中同时看图、看资料。
-        var imageContext = await DescribeImagesForExternalSearchAsync(request, config, ct);
-        if (request.HasImages && imageContext is null)
+        // 仅明确搜图时使用本轮首张可用图片。普通看图仍只向外搜发送提炼出的文字。
+        var queryImage = deepSeek && request.HasImages
+            && (WebSearchTrigger.IsReverseImageQuery(request.SearchText) || AiCallScope.Current?.Purpose == "command-search")
+            && (!request.IsGroupMention || ConversationTurnScope.Current?.HasImageOrQuote != false)
+            ? request.Messages.LastOrDefault(m => m.Role == "user")?.Images.FirstOrDefault() : null;
+        var imageContext = queryImage is null ? await DescribeImagesForExternalSearchAsync(request, config, ct) : null;
+        if (request.HasImages && queryImage is null && imageContext is null)
             return (null, false);
         var query = !string.IsNullOrWhiteSpace(request.SearchQuery)
             ? request.SearchQuery
             : imageContext?.Query;
         if (string.IsNullOrWhiteSpace(query))
             query = WebSearchTrigger.ExtractQuery(request.SearchText);
-        if (string.IsNullOrWhiteSpace(query)) return (null, true);
+        if (queryImage is not null && query is ("以图搜图" or "图搜图" or "搜图" or "找图"))
+            query = string.Empty;
+        if (queryImage is null && string.IsNullOrWhiteSpace(query)) return (null, true);
 
         WebSearchOutcome outcome;
         try
         {
             RuntimeActivity.Current?.Mark("search", config.ExternalSearch.Provider);
             (outcome, var failure) = await _externalSearch.SearchAsync(config, query, ct,
-                includeReplyImages: request.FormatSearchReply);
+                includeReplyImages: deepSeek ? imageQuery && !request.HasImages : request.FormatSearchReply,
+                queryImage: queryImage?.Data ?? default);
             if (failure is not null)
             {
                 // 鉴权失败、超时、熔断、异常等都按同一策略处理；回复优先于检索。
@@ -660,7 +673,9 @@ public class AiChatService : IAiChatService
         if (config.WebSearchEndpoint == "openai" && !string.IsNullOrEmpty(config.WebSearchShape))
             return new AiSearchStrategy("openai", config.WebSearchShape);
 
-        var inferred = AiProviderPreset.InferWebSearchMode(config.ApiBaseUrl);
+        var inferred = WebSearchProbe.InferShape(config.ApiBaseUrl, config.ModelName);
+        if (inferred == OpenAiResponsesSearch.Shape)
+            return new AiSearchStrategy(OpenAiResponsesSearch.Endpoint, inferred);
         return inferred == "none" ? null : new AiSearchStrategy("openai", inferred);
     }
 

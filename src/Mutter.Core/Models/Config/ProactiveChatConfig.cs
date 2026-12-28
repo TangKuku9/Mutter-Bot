@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Mutter.Core.Models.Config;
 
 /// <summary>
@@ -99,6 +101,19 @@ public class ProactiveChatConfig
     /// </summary>
     public bool MemoryInjectionEnabled { get; set; } = true;
 
+    /// <summary>
+    /// 发言决策通路：llm（默认，原链路）/ decision_model（决策模型先判，通过后 LLM 只写话）/ shadow（影子运行）。
+    /// 可分群覆盖。
+    /// </summary>
+    public string DecisionPath { get; set; } = DecisionModelConfig.PathLlm;
+
+    /// <summary>决策模型判定发言的概率阈值；p &gt;= 阈值即通过。可分群覆盖。</summary>
+    public double DecisionThreshold { get; set; } = DecisionModelConfig.DefaultThreshold;
+
+    /// <summary>决策模型连接配置（全局单份，不参与分群覆盖与参数预设），含密钥，绝不随配置对象序列化到接口。</summary>
+    [JsonIgnore]
+    public DecisionModelConfig DecisionModel { get; set; } = new();
+
     public DateTime UpdatedAt { get; set; }
 
     /// <summary>生成本群的独立配置，不修改全局实例，也不允许覆盖账号范围的限制。</summary>
@@ -129,6 +144,9 @@ public class ProactiveChatConfig
         ActivePerGroupPerMinute = Clamp(ActivePerGroupPerMinute, 1, CeilingGroupPerMinute);
         ActivePerGroupPerDay = Clamp(ActivePerGroupPerDay, 1, CeilingGroupPerDay);
         ActivePerAccountPerMinute = Clamp(ActivePerAccountPerMinute, 1, CeilingAccountPerMinute);
+        DecisionPath = DecisionModelConfig.NormalizePath(DecisionPath);
+        DecisionThreshold = DecisionModelConfig.NormalizeThreshold(DecisionThreshold);
+        DecisionModel = (DecisionModel ?? new DecisionModelConfig()).Normalized();
         return this;
     }
 

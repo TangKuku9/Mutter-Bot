@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isQuietNow, proactiveRuntime, quietHoursText, todayDecisionCount } from '../src/proactiveOverview.js'
+import { decisionPathSummary, isQuietNow, proactiveRuntime, quietHoursText, todayDecisionCount, todayDecisionModelDeclined } from '../src/proactiveOverview.js'
 
 test('静默状态按北京时间判断，跨日、起止边界和同值关闭与后端一致', () => {
   const config = { quietStartHour: 23, quietEndHour: 8 }
@@ -40,4 +40,21 @@ test('今日决策优先取真正进入模型评估的计数，并兼容旧响�
   assert.equal(todayDecisionCount({}), null)
   assert.equal(todayDecisionCount(null), null)
   assert.equal(todayDecisionCount(undefined), null)
+})
+
+test('概览展示决策通路、阈值、连接状态与今日决策模型拦截数', () => {
+  assert.equal(decisionPathSummary({ decisionPath: 'llm', decisionThreshold: 0.5 }), '只用 LLM（阈值 0.50）')
+  assert.equal(decisionPathSummary({
+    decisionPath: 'decision_model', decisionThreshold: 0.8, decisionModelConfigured: true
+  }), '决策模型先判（阈值 0.80）')
+  assert.equal(decisionPathSummary({
+    decisionPath: 'shadow', decisionThreshold: 0.65, decisionModelConfigured: false
+  }), '影子对照（阈值 0.65） · 连接未配置')
+  assert.equal(decisionPathSummary({ decisionPath: 'decision_model' }), '决策模型先判')
+  assert.equal(decisionPathSummary({}), '—')
+  assert.equal(todayDecisionModelDeclined({ todayDecisionModelDeclined: 4 }), 4)
+  assert.equal(todayDecisionModelDeclined({ todayDecisionModelDeclined: 0 }), 0)
+  assert.equal(todayDecisionModelDeclined({ todayDecisionModelDeclined: '4' }), null)
+  assert.equal(todayDecisionModelDeclined({}), null)
+  assert.equal(todayDecisionModelDeclined(null), null)
 })

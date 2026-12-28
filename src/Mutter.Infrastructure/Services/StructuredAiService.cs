@@ -159,6 +159,7 @@ public class StructuredAiService : IStructuredAiService
     {
         var candidate = ExtractRepairableJson(raw);
         var parsed = candidate is null ? null : TryParse<T>(candidate, out _);
+        if (parsed is ProactiveDraft { Line: null }) return null;
         if (parsed is ProactiveVerdict verdict && verdict.Line is null && string.IsNullOrWhiteSpace(verdict.Reason))
             return null;
         return parsed;

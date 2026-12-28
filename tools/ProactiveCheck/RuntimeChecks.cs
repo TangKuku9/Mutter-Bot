@@ -20,6 +20,7 @@ using Mutter.Core.Models.Config;
 using Mutter.Core.Models.QQOfficial;
 using Mutter.Core.Proactive;
 using Mutter.Core.Services;
+using Mutter.Core.Services.DecisionModels;
 using Mutter.Core.Services.WebSearch;
 using Mutter.Infrastructure;
 using Mutter.Infrastructure.Ai;
@@ -60,6 +61,8 @@ internal static partial class RuntimeChecks
             ("多模态搜索、配置快照和取消", ModelMultimodalAsync),
             ("联网检测请求数、协议、流式报告与图文证据", SearchProbeContractsAsync),
             ("OpenAI Responses 搜索探测、选用与正式请求", OpenAiResponsesSearchAsync),
+            ("DeepSeek 原生联网探测与来源", DeepSeekNativeAsync),
+            ("DeepSeek 独立搜索、以文搜图与以图搜图", DeepSeekImagesAsync),
             ("最终请求预算与超长当前消息", BudgetAsync),
             ("投递未知、成功历史与用量去重", DeliveryAsync),
             ("AI 回复来源链接的 Markdown 排版与安全降级", AiReplyMarkdownAsync),
@@ -80,6 +83,26 @@ internal static partial class RuntimeChecks
             ("模型运行期间关闭开关/群参与/进入静默", FinalPolicyAsync),
             ("群级择机参数、预设保存与旧库继承", ProactiveParametersAsync),
             ("群级窗口调度、模型预算与最终发送限制", ProactiveGroupRuntimeAsync),
+            ("决策模型 JEV 协议、超时与响应解析", DecisionModelProviderProtocolAsync),
+            ("决策模型服务熔断、探测与失败归类", DecisionModelServiceBreakerAsync),
+            ("影子与正式决策独立熔断、图片预筛和恢复", DecisionBreakerIsolationAsync),
+            ("决策窗口、历史昵称脱敏与三段用量详情", DecisionIdentityAndDetailAsync),
+            ("决策图片优先保留窗口内最近的消息", DecisionImageBudgetAsync),
+            ("全局择机参数过期保护和连接版本隔离", ProactiveGlobalConflictAsync),
+            ("决策密钥超长时拒绝保存与探测", DecisionKeyLengthAsync),
+            ("择机决策模型拒绝、写话与留白链路", ProactiveDecisionModelFlowAsync),
+            ("择机决策模型失败退回与跳过策略", ProactiveDecisionFailureAsync),
+            ("写话超时后保留决策来源与用量", ProactiveDecisionWriterTimeoutAsync),
+            ("择机决策模型影子运行与失败隔离", ProactiveDecisionShadowAsync),
+            ("择机决策模型图片输入开关与留痕", ProactiveDecisionImageInputAsync),
+            ("择机发言联网改写兼容 LLM 与决策模型通路", ProactiveDecisionSearchRewriteAsync),
+            ("择机群级决策通路与阈值覆盖", ProactiveDecisionGroupOverrideAsync),
+            ("择机决策模型配置与密钥接口契约", ProactiveDecisionControllerAsync),
+            ("择机决策模型保存冲突与图片输入保护", ProactiveDecisionSaveConflictAsync),
+            ("择机决策模型测试接口与熔断绕过", ProactiveDecisionControllerProbeAsync),
+            ("择机决策模型图片输入测试接口与开关", ProactiveDecisionImageProbeAsync),
+            ("择机决策模型日志状态与群参数接口", ProactiveDecisionControllerLogsStatusAsync),
+            ("决策模型旧库升级与默认值", ProactiveDecisionSchemaAsync),
             ("群参数部分更新契约与无配置群首次保存", ProactiveGroupContractAsync),
             ("择机覆盖解码容错与预算兜底", ProactiveOverridesCodecAsync),
             ("择机调度静默、日限门禁与状态边界", ProactiveSchedulerGuardsAsync),
@@ -1134,6 +1157,8 @@ internal static partial class RuntimeChecks
         public FakeHttp SearchHttp { get; } = new();
         public FakeHttp PreviewHttp { get; } = new();
         public FakeHttp StickerHttp { get; } = new();
+        public FakeHttp DecisionHttp { get; } = new();
+        public FakeNotifications Notifications { get; } = new();
         public FakeStickerMaterials StickerMaterials { get; } = new();
         public string StickerDirectory => _file + ".stickers";
         public FakeImages Images { get; } = new();
@@ -1164,13 +1189,15 @@ internal static partial class RuntimeChecks
                     services.AddHttpClient<QqBotApiService>().ConfigurePrimaryHttpMessageHandler(() => env.QqHttp);
                 }
                 else services.AddSingleton<IQqBotApiService>(env.Api);
-                services.AddSingleton<INotificationService, FakeNotifications>();
+                services.AddSingleton<INotificationService>(env.Notifications);
                 services.AddSingleton<IAiImageResolver>(env.Images);
                 services.AddDbContext<AppDbContext>(o => o.UseSqlite($"Data Source={env._file};Pooling=False").AddInterceptors(env.Faults));
                 services.AddHttpClient<HttpModelTransport>().ConfigurePrimaryHttpMessageHandler(() => env.Http);
                 services.AddHttpClient<TavilyProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
                 services.AddHttpClient<SearxngProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
+                services.AddHttpClient<DeepseekProvider>().ConfigurePrimaryHttpMessageHandler(() => env.SearchHttp);
                 services.AddHttpClient<GroundedPreviewImages>().ConfigurePrimaryHttpMessageHandler(() => env.PreviewHttp);
+                services.AddHttpClient<JevDecisionModelProvider>().ConfigurePrimaryHttpMessageHandler(() => env.DecisionHttp);
                 services.AddHttpClient("qq-sticker-storage").ConfigurePrimaryHttpMessageHandler(() => env.StickerHttp);
                 services.AddSingleton(sp => new GroupStickerLibrary(sp.GetRequiredService<IServiceScopeFactory>(),
                     env.Clock, NullLogger<GroupStickerLibrary>.Instance, env.StickerDirectory));
@@ -1188,7 +1215,10 @@ internal static partial class RuntimeChecks
                     script = System.Text.RegularExpressions.Regex.Replace(script,
                         "CREATE INDEX \"IX_ChatMessages_GroupId_QqMessageIndex\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson|IsCommand)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson|IsCommand|DecisionPath|DecisionThreshold|DecisionModelJson|DecisionSource|DecisionModel|DecisionProbability|DecisionPromptTokens|DecisionCompletionTokens|DecisionJson)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+                    // 删掉表末尾列后，前一行残留的逗号要一并清理，否则建表脚本语法错误。
+                    // 不能动 CONSTRAINT 前的逗号：那是列与表约束之间的合法分隔符。
+                    script = System.Text.RegularExpressions.Regex.Replace(script, @",(\s*\)\s*;)", "$1");
                     await db.Database.ExecuteSqlRawAsync(script);
                     await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"StickerAssets\" DROP COLUMN \"VisualFingerprint\"");
                     await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"GroupConfigs\" DROP COLUMN \"StickerSource\"");
@@ -1294,11 +1324,17 @@ internal static partial class RuntimeChecks
 
     private sealed class FakeNotifications : INotificationService
     {
+        public Action? OnProactiveEvaluated { get; set; }
+
         public Task NotifyNewMessageAsync(object messageDto) => Task.CompletedTask;
         public Task NotifyConnectionStatusAsync(bool isConnected, string info) => Task.CompletedTask;
         public Task NotifyAiResponseStartedAsync(string? groupId, string senderName) => Task.CompletedTask;
         public Task NotifyAiResponseCompletedAsync(object responseDto) => Task.CompletedTask;
-        public Task NotifyProactiveEvaluatedAsync(object evaluationDto) => Task.CompletedTask;
+        public Task NotifyProactiveEvaluatedAsync(object evaluationDto)
+        {
+            OnProactiveEvaluated?.Invoke();
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class ReceiptFailingStore(IOutgoingReplyStore inner) : IOutgoingReplyStore

@@ -57,6 +57,12 @@ public sealed class ChatDecisionDto
     public int? MemoryPromptChars { get; set; }
     public bool? SearchUsed { get; set; }
     public string? SearchQuery { get; set; }
+    public string DecisionSource { get; set; } = string.Empty;
+    public string? DecisionModel { get; set; }
+    public double? DecisionProbability { get; set; }
+    public double? DecisionThreshold { get; set; }
+    public int? DecisionPromptTokens { get; set; }
+    public int? DecisionCompletionTokens { get; set; }
     public string? Model { get; set; }
     public int? PromptTokens { get; set; }
     public int? CompletionTokens { get; set; }

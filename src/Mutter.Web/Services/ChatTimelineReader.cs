@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Mutter.Core.Models;
+using Mutter.Core.Proactive;
 using Mutter.Infrastructure.Data;
 using Mutter.Infrastructure.Entities;
 using Mutter.Web.Models;
@@ -264,7 +265,10 @@ public sealed class ChatTimelineReader(AppDbContext db)
             if (window?.Version != ProactiveLogSnapshot.CurrentVersion || window.Messages is null) window = null;
         }
         // 最终门禁也可能发生在模型之后，只有明确的阶段标记才能证明没有模型用量。
-        var usageKnown = log.AiEvaluated == false || log.PromptTokens > 0 || log.CompletionTokens > 0;
+        var decisionUsageKnown = log.DecisionPromptTokens > 0 || log.DecisionCompletionTokens > 0
+            || log.Outcome == ProactiveOutcomes.SkippedDecisionUnavailable;
+        var usageKnown = log.AiEvaluated == false || log.PromptTokens > 0 || log.CompletionTokens > 0
+            || log.Outcome is ProactiveOutcomes.SkippedDecisionDeclined or ProactiveOutcomes.FailedDecisionCall;
         var speechKnown = (known && !log.SearchUsed) || log.SpeechPromptTokens > 0 || log.SpeechCompletionTokens > 0;
         return new ChatDecisionDto
         {
@@ -275,6 +279,10 @@ public sealed class ChatTimelineReader(AppDbContext db)
             MemoryCount = known || log.MemoryCount > 0 ? log.MemoryCount : null,
             MemoryPromptChars = known || log.MemoryPromptChars > 0 ? log.MemoryPromptChars : null,
             SearchUsed = known || log.SearchUsed ? log.SearchUsed : null, SearchQuery = log.SearchQuery,
+            DecisionSource = log.DecisionSource, DecisionModel = log.DecisionModel,
+            DecisionProbability = log.DecisionProbability, DecisionThreshold = log.DecisionThreshold,
+            DecisionPromptTokens = decisionUsageKnown ? log.DecisionPromptTokens : null,
+            DecisionCompletionTokens = decisionUsageKnown ? log.DecisionCompletionTokens : null,
             PromptTokens = usageKnown ? log.PromptTokens : null, CompletionTokens = usageKnown ? log.CompletionTokens : null,
             SpeechPromptTokens = speechKnown ? log.SpeechPromptTokens : null, SpeechCompletionTokens = speechKnown ? log.SpeechCompletionTokens : null,
             Window = window

@@ -322,7 +322,7 @@ public class ConfigRepository : IConfigRepository
     /// </summary>
     public async Task<ProactiveChatConfig> GetProactiveConfigAsync(CancellationToken ct = default)
     {
-        var entity = await _dbContext.ProactiveChatConfigs.FirstOrDefaultAsync(ct);
+        var entity = await _dbContext.ProactiveChatConfigs.AsNoTracking().FirstOrDefaultAsync(ct);
         if (entity is null) return new ProactiveChatConfig().Normalize();
 
         return new ProactiveChatConfig
@@ -345,8 +345,37 @@ public class ConfigRepository : IConfigRepository
             ActivePerGroupPerDay = entity.ActivePerGroupPerDay,
             ActivePerAccountPerMinute = entity.ActivePerAccountPerMinute,
             MemoryInjectionEnabled = entity.MemoryInjectionEnabled,
+            DecisionPath = entity.DecisionPath,
+            DecisionThreshold = entity.DecisionThreshold,
+            DecisionModel = DecisionModelJsonCodec.Decode(entity.DecisionModelJson),
             UpdatedAt = entity.UpdatedAt
         }.Normalize();
+    }
+
+    // UpdatedAt 同时作为全局参数的并发版本。时钟精度有限或发生回拨时也必须推进。
+    private DateTime NextProactiveUpdate(DateTime previous)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        return now > previous ? now : previous.AddTicks(1);
+    }
+
+    private async Task<ProactiveChatConfigEntity> GetProactiveForWriteAsync(CancellationToken ct)
+    {
+        // 同一作用域再次写入时，另一事务可能已经改了版本或通路，不能复用旧的跟踪值。
+        var configs = _dbContext.ProactiveChatConfigs;
+        var entity = configs.Local.FirstOrDefault(e => e.Id == 1);
+        if (entity is not null)
+        {
+            var entry = _dbContext.Entry(entity);
+            await entry.ReloadAsync(ct);
+            if (entry.State != EntityState.Detached) return entity;
+        }
+        else
+        {
+            entity = await configs.FirstOrDefaultAsync(e => e.Id == 1, ct);
+            if (entity is not null) return entity;
+        }
+        return configs.Add(new ProactiveChatConfigEntity { Id = 1 }).Entity;
     }
 
     public async Task SaveProactiveConfigAsync(ProactiveChatConfig config, CancellationToken ct = default)
@@ -356,12 +385,7 @@ public class ConfigRepository : IConfigRepository
         var contextWindow = await _dbContext.AiConfigs.AsNoTracking()
             .Select(a => (int?)a.ContextWindowTokens).FirstOrDefaultAsync(ct) ?? AiRequestBudget.DefaultContextWindow;
         normalized.EvalMaxTokens = AiRequestBudget.ClampOutputTokens(normalized.EvalMaxTokens, contextWindow);
-        var entity = await _dbContext.ProactiveChatConfigs.FirstOrDefaultAsync(e => e.Id == 1, ct);
-        if (entity is null)
-        {
-            entity = new ProactiveChatConfigEntity { Id = 1 };
-            _dbContext.ProactiveChatConfigs.Add(entity);
-        }
+        var entity = await GetProactiveForWriteAsync(ct);
 
         entity.Enabled = normalized.Enabled;
         entity.WindowSeconds = normalized.WindowSeconds;
@@ -381,9 +405,44 @@ public class ConfigRepository : IConfigRepository
         entity.ActivePerGroupPerDay = normalized.ActivePerGroupPerDay;
         entity.ActivePerAccountPerMinute = normalized.ActivePerAccountPerMinute;
         entity.MemoryInjectionEnabled = normalized.MemoryInjectionEnabled;
-        entity.UpdatedAt = DateTime.UtcNow;
+        // 决策模型连接由独立接口维护；这里只同步可分群覆盖的通路与阈值，密钥列保持原样。
+        entity.DecisionPath = normalized.DecisionPath;
+        entity.DecisionThreshold = normalized.DecisionThreshold;
+        entity.UpdatedAt = NextProactiveUpdate(entity.UpdatedAt);
 
         await _dbContext.SaveChangesAsync(ct);
+    }
+
+    public async Task SaveDecisionModelConfigAsync(string decisionPath, double decisionThreshold,
+        DecisionModelConfig config, CancellationToken ct = default)
+    {
+        var normalized = (config ?? new DecisionModelConfig()).Normalized() with { Revision = Guid.NewGuid().ToString("N") };
+        var entity = await GetProactiveForWriteAsync(ct);
+
+        var path = DecisionModelConfig.NormalizePath(decisionPath);
+        var threshold = DecisionModelConfig.NormalizeThreshold(decisionThreshold);
+        // 纯连接修改有独立的 Revision，不使正在编辑的全局参数过期。
+        if (entity.DecisionPath != path || entity.DecisionThreshold != threshold)
+            entity.UpdatedAt = NextProactiveUpdate(entity.UpdatedAt);
+        entity.DecisionPath = path;
+        entity.DecisionThreshold = threshold;
+        entity.DecisionModelJson = DecisionModelJsonCodec.Encode(normalized);
+        await _dbContext.SaveChangesAsync(ct);
+    }
+
+    public async Task MarkDecisionModelVerifiedAsync(DecisionModelConfig expected, CancellationToken ct = default)
+    {
+        var original = await _dbContext.ProactiveChatConfigs.Where(e => e.Id == 1)
+            .Select(e => e.DecisionModelJson).SingleOrDefaultAsync(ct);
+        if (string.IsNullOrEmpty(original) || DecisionModelJsonCodec.Decode(original) != expected) return;
+
+        // 探测可能跨越另一个请求的保存。用原始 JSON 作条件原子更新，只修改验证时间。
+        var verified = _clock.GetUtcNow().UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        await _dbContext.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "ProactiveChatConfigs"
+            SET "DecisionModelJson" = json_set("DecisionModelJson", '$.verifiedAt', {verified})
+            WHERE "Id" = 1 AND "DecisionModelJson" = {original}
+            """, ct);
     }
 
     public async Task<bool> IsPrivateChatAdminAsync(string userId, CancellationToken ct = default)

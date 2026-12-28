@@ -61,6 +61,8 @@ public sealed class WebSearchProbeRunner(HttpClient httpClient, ILogger<WebSearc
         {
             body = OpenAiRequestBuilder.Build(probe, config, shape);
             body.Remove("temperature");
+            if (shape == AiProviderPreset.DeepSeekSearch)
+                body["thinking"] = new { type = "disabled" }; // 探测预算只需一次搜索和简短答案。
             urls = [$"{apiBaseUrl.TrimEnd('/')}/chat/completions"];
         }
 

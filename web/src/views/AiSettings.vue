@@ -1142,20 +1142,22 @@ const imageVerdictType = (s) => ['image_rejected', 'image_unconfirmed'].includes
 const shapeLabel = (s) => ({
   enable_search: 'enable_search（通义/百炼）',
   web_search_tool: 'web_search 工具（智谱）',
+  deepseek_web_search: 'DeepSeek 原生联网搜索',
   google_search_tool: 'google_search 函数工具',
   web_search_options: 'web_search_options',
   builtin_web_search: '内联 google_search',
-  responses_web_search: 'OpenAI Responses 网页搜索',
+  responses_web_search: 'Responses 网页搜索',
   gemini_native: 'Gemini 原生 google_search'
 }[s] || s)
 // 管理表格空间有限，只展示形状标识，完整说明留给探测报告
 const shapeShortLabel = (s) => ({
   enable_search: 'enable_search',
   web_search_tool: 'web_search',
+  deepseek_web_search: 'DeepSeek 原生',
   google_search_tool: 'google_search',
   web_search_options: 'web_search_options',
   builtin_web_search: '内联搜索',
-  responses_web_search: 'OpenAI Responses',
+  responses_web_search: 'Responses',
   gemini_native: 'Gemini 原生'
 }[s] || s)
 const fmt = (s) => (s ? new Date(s + (s.endsWith('Z') ? '' : 'Z')).toLocaleString('zh-CN', { hour12: false }) : '-')
@@ -1334,7 +1336,7 @@ const esProviderHint = computed(() => ({
   tavily: 'Key 必填；服务地址留空使用官方端点，也可指向自建网关。',
   bocha: 'Key 必填；服务地址留空使用官方端点。',
   brave: 'Key 必填；服务地址留空使用官方端点。',
-  deepseek: 'Key 必填（DeepSeek API Key）；服务地址可留空或指向兼容网关。',
+  deepseek: '需 DeepSeek API Key。支持网页搜索、以文搜图和以图搜图。明确要求搜图或带图使用 /search 时，会将首张可用图片发送给搜索服务。',
   custom: '按固定契约接入：POST JSON {query,count}，返回 results[]（title/url/snippet）；Key 选填，填了则以 Bearer 发送。'
 }[form.value.externalSearch?.provider] || ''))
 
@@ -1539,6 +1541,7 @@ const HELP = {
       '打开后，@ 回复与私聊可以先联网检索再回答。',
       '优先检索通道选「独立搜索服务」时，填写搜索参数，再点「测试搜索」检查连接。',
       '选「模型内建搜索」时，先点「检测联网搜索」，在报告里选用已验证的策略；未选用时按 API 地址推断。',
+      '直连 DeepSeek 时，Flash 使用原生联网工具，V4 Pro 使用 Responses 网页搜索。',
       '内建通道需要服务商支持；检索会增加等待时间与调用费用。'
     ]
   },
@@ -1574,6 +1577,7 @@ const HELP = {
     lines: [
       'SearXNG：自建元搜索引擎，免 Key，需一个开了 JSON format 的实例。',
       'Tavily / 博查 / Brave / DeepSeek：商用搜索 API，Key 必填，服务地址可留空用官方端点。',
+      'DeepSeek 可用「找一张熊猫图片」搜图。附图说「以图搜图」或使用 /search 可查相似图片，支持补充文字。关闭「带图时联网」即可停用以图搜图。',
       '自定义：填完整搜索端点，按固定 JSON 契约（POST {query,count} → results[]）接入；Key 选填。',
       'Key 与地址是服务商专属的：切换服务商后两者都会清空，需重新填写并重新「测试搜索」。'
     ]

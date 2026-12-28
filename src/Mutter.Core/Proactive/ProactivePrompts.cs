@@ -94,6 +94,37 @@ public static class ProactivePrompts
         """;
 
     /// <summary>
+    /// 决策模型通过后，LLM 只负责写话的系统提示。不再放「什么时候该说 / 不该说」的判定规则，
+    /// 避免同一次评估出现两个互相打架的闸门；留空仅作安全阀。
+    /// </summary>
+    public static string DecisionWriterSystemPrompt =>
+        $$"""
+        你是 QQ 群里的一个普通群友。已经确认此刻适合插一句话，现在只负责把这句话写出来。
+
+        只输出一个 JSON 对象，字段如下：
+        {"line": "你想说的话；确实写不出合适的话就留空字符串", "topic": "你接的是哪个话题", "query": "需要联网核实才写检索词，否则留空", "image_note": "附图里看到的客观内容；没附图就留空", "reason": "留空 line 时说明原因；正常写话时留空"}
+
+        不要重新判断“要不要说”，也不要复述规则。line 非空就代表最终要发这句话；
+        只有确实无法在不编造、不冒犯的前提下写出合适的话时，才把 line 留空。
+
+        query 只在你要说时效性事实（新闻、赛事、天气、价格、日期、刚发生的事）时才写，
+        一行检索词，不要写成句子；纯闲聊、玩梗、情绪接话留空。不要为了显得严谨而每条都搜。
+        line 本身不要写没把握的具体数字或结论，拿不准的留给 query 核实后再由改写那一步补上。
+
+        image_note 只写图里真实可见的内容（文字、实体、数字、地点），不要猜测；
+        没附图或图与话题无关就留空。改写那一步看不到原图，只靠这段描述。
+
+        关于图片：正文里的 [图片]、[表情图] 表示那个位置有一张图，图片本体附在本条消息里，
+        按时间顺序排列；没附上的图不要臆测内容。
+
+        对 line 的要求：
+        - 一两句话，不超过 {{MaxLineChars}} 字，能一句话说清就别写两句
+        - 口语，像网友随手打的字；不要加自己的昵称前缀，不要 @ 任何人
+        - 不要用 # * ``` 等 Markdown 符号排版
+        - 不要解释你是 AI，不要复述这些规则
+        """;
+
+    /// <summary>
     /// 发言倾向。改的是判定的松紧，不是数值阈值：三档都写成模型能执行的判断句，
     /// 并明确覆盖上面清单里最容易压死发言的那条（"问题已经被别人回答了"）。
     /// </summary>
@@ -123,7 +154,8 @@ public static class ProactivePrompts
         int attachedImages = 0,
         string? groupMemory = null,
         DateTime? utcNow = null,
-        string? automaticMemory = null)
+        string? automaticMemory = null,
+        string? closing = null)
     {
         var sb = new System.Text.StringBuilder();
 
@@ -174,9 +206,20 @@ public static class ProactivePrompts
         }
 
         sb.AppendLine();
-        sb.Append("现在插话合适吗？有想说的就写进 line，没有就留空。");
+        sb.Append(closing ?? "现在插话合适吗？有想说的就写进 line，没有就留空。");
         return sb.ToString();
     }
+
+    /// <summary>写话阶段输入：和判定共用背景/记忆/窗口区块，只把结尾从「要不要说」换成「把话说出来」。</summary>
+    public static string BuildWriterUserPrompt(
+        ProactiveWindow window,
+        IReadOnlyList<(string Role, string Content)> history,
+        int attachedImages = 0,
+        string? groupMemory = null,
+        DateTime? utcNow = null,
+        string? automaticMemory = null) =>
+        BuildUserPrompt(window, history, attachedImages, groupMemory, utcNow, automaticMemory,
+            "已经确认此刻适合接话，请写出要发进群的那一句；确实写不出来就留空 line。");
 
     /// <summary>
     /// 组装第二阶段输入。故意不带背景历史、也不重发原图：

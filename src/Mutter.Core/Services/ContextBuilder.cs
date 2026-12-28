@@ -145,6 +145,9 @@ public partial class ContextBuilder : IContextBuilder
 
         var result = new BuildContextResult
         {
+            FallbackSenderNames = overrideConfig is null ? null : recentHistory
+                .Where(m => !m.IsBotMessage && m.UserName == m.UserId)
+                .Select(m => m.UserName).ToHashSet(StringComparer.Ordinal),
             EffectiveConfig = personaConfig,
             GroupMemory = memory?.Summary,
             CharacterPrompt = characterPrompt

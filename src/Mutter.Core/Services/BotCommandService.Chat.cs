@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.Extensions.DependencyInjection;
 using Mutter.Core.Interfaces;
 using Mutter.Core.Models;
+using Mutter.Core.Models.Config;
 using Mutter.Core.Services.WebSearch;
 
 namespace Mutter.Core.Services;
@@ -61,18 +62,31 @@ public sealed partial class BotCommandService
 
     private static async Task<CommandReply> SearchAsync(Invocation request, CancellationToken ct)
     {
-        if (request.Arguments.Length == 0) return Usage(request);
+        var message = request.Message;
+        var attachments = MessageParser.ReadStoredImageUrls(message.RawSegmentsJson);
+        if (request.Arguments.Length == 0 && attachments.Count == 0) return Usage(request);
 
         var config = await request.Config.GetAiConfigAsync(ct);
         if (config is null || !config.WebSearchEnabled || !AiChatService.HasConfiguredSearch(config))
             return Note("请先在面板开启联网搜索并配置可用的搜索服务。");
 
-        var message = request.Message;
+        var searchByImage = attachments.Count > 0 && ExternalSearchService.IsActive(config)
+            && config.ExternalSearch.Provider == "deepseek" && config.MaxAttachedImages > 0
+            && config.WebSearchImageMode != AiConfig.WebSearchImageModeOff;
+        if (request.Arguments.Length == 0 && !searchByImage) return Usage(request);
         using var operation = AiCallScope.Begin(ct, "command-search",
             new(message.GroupId, message.UserId, message.UserName, message.MessageId));
-        var response = await request.Services.GetRequiredService<IAiChatService>().ChatWithSearchQueryAsync(
-            "根据检索资料用中文回答用户的问题。给出简明结论，并注明资料里没有确认的信息。",
-            [("user", request.Arguments)], config, request.Arguments, operation.Token);
+        var chat = request.Services.GetRequiredService<IAiChatService>();
+        if (searchByImage)
+        {
+            attachments = await chat.AttachableImagesAsync(config.CapAttachedImages(attachments), operation.Token);
+            if (attachments.Count == 0) return Note("无法读取查询图片，请重新发送 JPEG 或 PNG 图片。");
+        }
+        const string prompt = "根据检索资料用中文回答用户的问题。给出简明结论，并注明资料里没有确认的信息。";
+        var response = searchByImage
+            ? await chat.ChatReplyAsync(prompt, [("user", request.Arguments.Length > 0 ? request.Arguments : "以图搜图")],
+                attachments, config, true, operation.Token)
+            : await chat.ChatWithSearchQueryAsync(prompt, [("user", request.Arguments)], config, request.Arguments, operation.Token);
 
         if (response.GroundedUrls.Count == 0)
             return Note("这次没有取得可验证的检索来源，请稍后再试。") with { Ai = response, OperationId = operation.OperationId };

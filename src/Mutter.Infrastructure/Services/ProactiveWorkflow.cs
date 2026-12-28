@@ -1,12 +1,17 @@
+using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Mutter.Core.Configuration;
 using Mutter.Core.Interfaces;
 using Mutter.Core.Models;
 using Mutter.Core.Models.Config;
 using Mutter.Core.Proactive;
 using Mutter.Core.Services;
+using Mutter.Core.Services.DecisionModels;
 using Mutter.Infrastructure.Data;
 using Mutter.Infrastructure.Entities;
 
@@ -14,21 +19,31 @@ namespace Mutter.Infrastructure.Services;
 
 /// <summary>
 /// 单次主动发言工作流：观察快照、上下文、判定、按需检索、最终策略与投递。
+/// 判定阶段可走原 LLM 链路、决策模型先判后写链路，或影子运行。
 /// </summary>
-public sealed class ProactiveWorkflow
+public sealed class ProactiveWorkflow : IAsyncDisposable
 {
+    private static readonly JsonSerializerOptions DecisionJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ProactiveObserveService _observe;
     private readonly ProactiveSpeaker _speaker;
     private readonly IStructuredAiService _structuredAi;
     private readonly IAiChatService _ai;
     private readonly IContextBuilder _contextBuilder;
+    private readonly DecisionModelService _decisionModels;
+    private readonly IAiImageResolver _imageResolver;
     private readonly ILogger<ProactiveWorkflow> _logger;
     private readonly TimeProvider _clock;
     private readonly RuntimeOptions _runtime;
     private readonly GroupStickerReplies? _stickerReplies;
     private readonly RichUiCapability? _richUi;
     private readonly IConversationWorkQueue _queue;
+    private readonly CancellationTokenSource _shutdown;
+    private readonly HashSet<Task> _shadowTasks = [];
 
     public ProactiveWorkflow(
         IServiceScopeFactory scopeFactory,
@@ -37,8 +52,11 @@ public sealed class ProactiveWorkflow
         IStructuredAiService structuredAi,
         IAiChatService ai,
         IContextBuilder contextBuilder,
+        DecisionModelService decisionModels,
+        IAiImageResolver imageResolver,
         ILogger<ProactiveWorkflow> logger, TimeProvider clock, RuntimeOptions runtime,
-        IConversationWorkQueue queue, GroupStickerReplies? stickerReplies = null, RichUiCapability? richUi = null)
+        IConversationWorkQueue queue, GroupStickerReplies? stickerReplies = null, RichUiCapability? richUi = null,
+        IHostApplicationLifetime? lifetime = null)
     {
         _scopeFactory = scopeFactory;
         _observe = observe;
@@ -46,12 +64,36 @@ public sealed class ProactiveWorkflow
         _structuredAi = structuredAi;
         _ai = ai;
         _contextBuilder = contextBuilder;
+        _decisionModels = decisionModels;
+        _imageResolver = imageResolver;
         _logger = logger;
         _clock = clock;
         _runtime = runtime;
         _stickerReplies = stickerReplies;
         _richUi = richUi;
         _queue = queue;
+        _shutdown = CancellationTokenSource.CreateLinkedTokenSource(lifetime?.ApplicationStopping ?? default);
+    }
+
+    // 投递完成就释放会话队列；停机时仍能取消并排空所有影子请求和补记任务。
+    private T TrackShadow<T>(T task) where T : Task
+    {
+        if (task.IsCompleted) return task;
+        lock (_shadowTasks) _shadowTasks.Add(task);
+        _ = task.ContinueWith(done =>
+        {
+            lock (_shadowTasks) _shadowTasks.Remove(done);
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return task;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _shutdown.CancelAsync();
+        Task[] pending;
+        lock (_shadowTasks) pending = _shadowTasks.ToArray();
+        await Task.WhenAll(pending);
+        _shutdown.Dispose();
     }
 
     public async Task RunAsync(ProactiveWindow window, CancellationToken ct)
@@ -82,29 +124,31 @@ public sealed class ProactiveWorkflow
         // 群友原话要不要留，跟着群里的「围观并记录全部消息」走；只 @ 的群不把观察窗口
         // 抄进决策留痕，否则等于绕过群级设置把没入库的聊天记录存了下来。
         var recordWindow = group?.TriggerMode == 2;
-        var aiEvaluated = false;
+        var evaluation = new EvaluationState();
         try
         {
             using var operation = AiCallScope.Begin(ct, "proactive", new(GroupId: window.GroupId));
             operation.Stage = "judge";
-            await SpeakIfAllowedAsync(window, config, recordWindow, () => aiEvaluated = true, ct, operation.Token);
+            await SpeakIfAllowedAsync(window, config, recordWindow, evaluation, ct, operation.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (OperationCanceledException ex)
         {
             // 队列令牌仍在，说明是模型 120 秒期限到了；这不是发送取消。
             _logger.LogWarning(ex, "择机发言评估超时 group={GroupId}", window.GroupId);
-            await WriteLogAsync(window, new LogNote(ProactiveOutcomes.FailedAiCall, Detail: "AI 调用超时"), ct, aiEvaluated: aiEvaluated);
+            await WriteLogAsync(window, new LogNote(ProactiveOutcomes.FailedAiCall,
+                Detail: "AI 调用超时", Decision: evaluation.Decision), ct, aiEvaluated: evaluation.AiEvaluated);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "择机发言评估失败 group={GroupId}", window.GroupId);
-            await WriteLogAsync(window, new LogNote(ProactiveOutcomes.FailedAiCall, Detail: ex.Message), ct, aiEvaluated: aiEvaluated);
+            await WriteLogAsync(window, new LogNote(ProactiveOutcomes.FailedAiCall,
+                Detail: ex.Message, Decision: evaluation.Decision), ct, aiEvaluated: evaluation.AiEvaluated);
         }
     }
 
     private async Task SpeakIfAllowedAsync(ProactiveWindow window, ProactiveChatConfig config,
-        bool recordWindow, Action onEvaluationStarted, CancellationToken ct, CancellationToken aiToken)
+        bool recordWindow, EvaluationState evaluation, CancellationToken ct, CancellationToken aiToken)
     {
         if (!await _structuredAi.IsAiConfiguredAsync(aiToken))
         {
@@ -132,60 +176,203 @@ public sealed class ProactiveWorkflow
         // 既白烧 token，又让模型把正在聊的话读成"更早的旧事"。
         var history = window.ExcludeFrom(context.Messages);
 
-        // 窗口里的图片直接交给判定这一调用来读，不另起一次"先描述图片再判断"的调用。
-        // 先筛再拼提示词：动图和失效链不附，"附了几张"才不会跟实际发出的对不上。
-        var images = await _ai.AttachableImagesAsync(
-            window.CollectImages(config.MaxAttachedImages), aiToken);
-        var startedAt = nowUtc;
+        switch (DecisionModelConfig.NormalizePath(config.DecisionPath))
+        {
+            case DecisionModelConfig.PathDecisionModel:
+                await RunDecisionModelAsync(window, config, recordWindow, context, history, nowUtc, evaluation, ct, aiToken);
+                return;
+            case DecisionModelConfig.PathShadow:
+                // 影子结果只用于留痕，不等待它来判定、改写或投递。
+                evaluation.Decision = new DecisionTrace(ProactiveDecisionSources.Shadow, Provider: config.DecisionModel.Provider,
+                    Threshold: config.DecisionThreshold, Pending: TrackShadow(EvaluateShadowAsync(window, config, history,
+                        context.FallbackSenderNames, nowUtc, ct)));
+                await RunLlmJudgeAsync(window, config, recordWindow, evaluation, context, history, nowUtc, ct, aiToken);
+                return;
+            default:
+                await RunLlmJudgeAsync(window, config, recordWindow, evaluation, context, history, nowUtc, ct, aiToken);
+                return;
+        }
+    }
 
-        // 群记忆：全局开关关了连库都不查；群级覆盖 false 表示这个群单独停用注入（摘要仍保留）
-        var memory = await LoadGroupMemoryAsync(window.GroupId, config, aiToken);
-        // 记的就是真正喂进去的那段：与 BuildUserPrompt 共用同一个字符串，留痕不会和实际对不上
-        var memoryText = memory?.Summary?.Trim();
-        var memoryCount = string.IsNullOrWhiteSpace(memoryText) ? 0 : 1;
-        var memoryChars = memoryCount == 0 ? 0 : memoryText!.Length;
-        var automatic = AutomaticMemoryRecall.Empty;
-        using var memoryScope = _scopeFactory.CreateScope();
-        var memoryGroup = await memoryScope.ServiceProvider.GetRequiredService<IConfigRepository>().GetGroupConfigAsync(window.GroupId, aiToken);
-        if (config.MemoryInjectionEnabled && memoryGroup?.MemoryInjectionEnabled != false)
-            automatic = await memoryScope.ServiceProvider.GetRequiredService<IAutomaticMemoryRecall>().RecallAsync(window.GroupId,
-                string.Join("\n", window.Messages.TakeLast(3).Select(m => m.Text)), window.LastMessageUtcAt, ct: aiToken);
+    private async Task RunDecisionModelAsync(ProactiveWindow window, ProactiveChatConfig config, bool recordWindow,
+        BuildContextResult context, IReadOnlyList<(string Role, string Content)> history, DateTime nowUtc,
+        EvaluationState evaluation, CancellationToken ct, CancellationToken aiToken)
+    {
+        var threshold = config.DecisionThreshold;
+        if (AiCallScope.Current is { } scope) scope.Stage = "decision";
+        evaluation.Decision = new DecisionTrace(ProactiveDecisionSources.DecisionModel,
+            Provider: config.DecisionModel.Provider, Threshold: threshold);
 
-        // 择机判定是内部决策，不该继承全局联网开关：它只是在判断“要不要接话”，
-        // 每条群消息都去检索既慢又费 token。联网只服务于最终话术，不服务于判断。
-        var judgeConfig = context.EffectiveConfig with { WebSearchEnabled = false };
+        var request = await BuildDecisionRequestAsync(window, config, history, context.FallbackSenderNames, nowUtc, aiToken);
+        DecisionModelOutcome decision;
+        try
+        {
+            decision = await _decisionModels.DecideAsync(config.DecisionModel, request, aiToken);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            evaluation.AiEvaluated = true;
+            throw;
+        }
 
+        evaluation.AiEvaluated = decision.RequestAttempted;
+        var (baseTrace, verdict, failure) = ReadDecision(config, decision, ProactiveDecisionSources.DecisionModel,
+            request.Images.Count);
+        evaluation.Decision = baseTrace;
+        if (failure is not null || verdict is null)
+        {
+            await HandleDecisionFailureAsync(window, config, recordWindow, context, history, nowUtc, baseTrace,
+                failure!, evaluation, ct, aiToken);
+            return;
+        }
+
+        if (baseTrace.Passed != true)
+        {
+            var data = new ProactiveVerdict { Reason = ProactiveDecisionQuestions.DescribeDecline(verdict, threshold) };
+            await WriteLogAsync(window,
+                new LogNote(ProactiveOutcomes.SkippedDecisionDeclined, data,
+                    Detail: $"p={ProactiveDecisionQuestions.FormatProbability(verdict.SpeakProbability, threshold, 3)} < {threshold.ToString("0.00", CultureInfo.InvariantCulture)}",
+                    ImageCount: request.Images.Count, Decision: baseTrace, DiagnosticsKnown: true), ct, recordWindow, aiEvaluated: true);
+            return;
+        }
+
+        await RunWriterAsync(window, config, recordWindow, context, history, nowUtc, baseTrace,
+            ct, aiToken);
+    }
+
+    private async Task HandleDecisionFailureAsync(ProactiveWindow window, ProactiveChatConfig config, bool recordWindow,
+        BuildContextResult context, IReadOnlyList<(string Role, string Content)> history, DateTime nowUtc,
+        DecisionTrace trace, DecisionFailure failure, EvaluationState evaluation,
+        CancellationToken ct, CancellationToken aiToken)
+    {
+        if (config.DecisionModel.OnFailure == DecisionModelConfig.FailureFallbackLlm)
+        {
+            evaluation.Decision = trace with
+            {
+                Source = ProactiveDecisionSources.LlmFallback,
+                Passed = null,
+                FallbackReason = failure.Describe()
+            };
+            await RunLlmJudgeAsync(window, config, recordWindow, evaluation, context, history, nowUtc, ct, aiToken);
+            return;
+        }
+
+        var outcome = failure.Kind is DecisionFailureKind.NotConfigured or DecisionFailureKind.CircuitOpen
+            ? ProactiveOutcomes.SkippedDecisionUnavailable
+            : ProactiveOutcomes.FailedDecisionCall;
+        await WriteLogAsync(window,
+            new LogNote(outcome, Detail: $"{failure.Describe()}：{trace.FailureDetail}", Decision: trace,
+                ImageCount: trace.Images ?? 0, DiagnosticsKnown: true),
+            ct, captureWindow: recordWindow && evaluation.AiEvaluated, aiEvaluated: evaluation.AiEvaluated);
+    }
+
+    private static (DecisionTrace Trace, ProactiveDecisionVerdict? Verdict, DecisionFailure? Failure) ReadDecision(
+        ProactiveChatConfig config, DecisionModelOutcome decision, string source, int imageCount = 0)
+    {
+        var response = decision.Response;
+        var trace = new DecisionTrace(source, Provider: config.DecisionModel.Provider, Model: response?.Model,
+            Threshold: config.DecisionThreshold, PromptTokens: response?.InputTokens ?? 0,
+            CompletionTokens: response?.OutputTokens ?? 0, LatencyMs: response?.LatencyMs,
+            Images: imageCount > 0 ? imageCount : null);
+        string? error = null;
+        if (decision.Success && response is not null
+            && ProactiveDecisionParser.TryParse(response, out var verdict, out error) && verdict is not null)
+        {
+            return (trace with
+            {
+                Probability = verdict.SpeakProbability,
+                ValueExpected = verdict.ValueExpected,
+                Blocker = verdict.Blocker,
+                ValueProbabilities = verdict.ValueProbabilities,
+                BlockerProbabilities = verdict.BlockerProbabilities,
+                Passed = ProactiveDecisionParser.ShouldSpeak(verdict, config.DecisionThreshold)
+            }, verdict, null);
+        }
+
+        var failure = decision.Failure ?? new DecisionFailure(DecisionFailureKind.InvalidResponse, null,
+            error ?? "决策模型响应无法解析");
+        return (trace with { FailureKind = failure.Kind.ToString(), FailureDetail = failure.Reason }, null, failure);
+    }
+
+    private async Task<DecisionTrace> EvaluateShadowAsync(ProactiveWindow window, ProactiveChatConfig config,
+        IReadOnlyList<(string Role, string Content)> history, IReadOnlySet<string>? fallbackSenderNames,
+        DateTime nowUtc, CancellationToken ct)
+    {
+        // 跟随队列抢占和宿主停机，单次超时由 Provider 负责。不改共享 AI 作用域的阶段和预算。
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+        try
+        {
+            var request = await BuildDecisionRequestAsync(window, config, history, fallbackSenderNames,
+                nowUtc, lifetime.Token, isShadow: true);
+            var outcome = await _decisionModels.DecideAsync(config.DecisionModel, request, lifetime.Token);
+            return ReadDecision(config, outcome, ProactiveDecisionSources.Shadow, request.Images.Count).Trace;
+        }
+        catch (Exception ex)
+        {
+            return new DecisionTrace(ProactiveDecisionSources.Shadow, Threshold: config.DecisionThreshold,
+                FailureKind: ex is OperationCanceledException ? "Cancelled" : "ShadowError");
+        }
+    }
+
+    private async Task CompleteShadowLogAsync(long id, Task<DecisionTrace> pending)
+    {
+        try
+        {
+            var decision = await pending;
+            if (_shutdown.IsCancellationRequested) return;
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var log = await db.ProactiveChatLogs.SingleOrDefaultAsync(l => l.Id == id, _shutdown.Token);
+            if (log is null) return;
+            ApplyDecision(log, decision);
+            await db.SaveChangesAsync(_shutdown.Token);
+            await scope.ServiceProvider.GetRequiredService<INotificationService>()
+                .NotifyProactiveEvaluatedAsync(new { log.GroupId, log.Outcome, log.EvaluatedAt });
+        }
+        catch (OperationCanceledException) when (_shutdown.Token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("影子留痕补记失败 id={Id} error={Error}", id, ex.GetType().Name);
+        }
+    }
+
+    private async Task RunLlmJudgeAsync(ProactiveWindow window, ProactiveChatConfig config, bool recordWindow,
+        EvaluationState evaluation, BuildContextResult context, IReadOnlyList<(string Role, string Content)> history,
+        DateTime nowUtc, CancellationToken ct, CancellationToken aiToken)
+    {
+        if (AiCallScope.Current is { } operation) operation.Stage = "judge";
         var judgePrompt = BuildJudgePrompt(context, config.Liveliness);
-        var userPrompt = ProactivePrompts.BuildUserPrompt(window, history, images.Count, memoryText, nowUtc, automatic.Text);
-        if (automatic.Count > 0 && judgePrompt.Length + userPrompt.Length + images.Count * AiRequestBudget.ImageTokens + 136
-            > AiRequestBudget.InputBudget(judgeConfig.MaxTokens, judgeConfig.ContextWindowTokens, judgeConfig.MaxInputTokens))
-        {
-            automatic = AutomaticMemoryRecall.Empty;
-            userPrompt = ProactivePrompts.BuildUserPrompt(window, history, images.Count, memoryText, nowUtc);
-        }
-        memoryCount += automatic.Count;
-        memoryChars += automatic.Text.Length;
-        var stickerChoices = StickerChoices.Empty;
-        if (_stickerReplies is not null && _richUi?.UseMarkdown(window.GroupId) == true)
-        {
-            stickerChoices = await _stickerReplies.ChoicesAsync(window.GroupId, proactive: true, context.EffectiveConfig, aiToken);
-            var suffix = GroupStickerReplies.Prompt(stickerChoices, proactive: true);
-            var inputSize = judgePrompt.Length + userPrompt.Length + images.Count * AiRequestBudget.ImageTokens + 144;
-            if (inputSize + suffix.Length <= AiRequestBudget.InputBudget(
-                judgeConfig.MaxTokens, judgeConfig.ContextWindowTokens, judgeConfig.MaxInputTokens))
-                judgePrompt += suffix;
-            else
-                stickerChoices = StickerChoices.Empty;
-        }
+        var startedAt = _clock.GetUtcNow().UtcDateTime;
+        var prepared = await PrepareInputsAsync(window, config, context, history, judgePrompt, writerMode: false, nowUtc, aiToken);
         aiToken.ThrowIfCancellationRequested();
-        // 将实际评估阶段与最终投递结果分开，发送前的开关/时段复核不能抹掉已发生的评估。
-        onEvaluationStarted();
+        evaluation.AiEvaluated = true;
         var outcome = await _structuredAi.GetStructuredOutcomeAsync<ProactiveVerdict>(
-            judgePrompt,
-            userPrompt,
-            images,
-            judgeConfig, aiToken);
+            prepared.SystemPrompt, prepared.UserPrompt, prepared.Images, prepared.JudgeConfig, aiToken);
+        await CompleteLlmStageAsync(window, config, recordWindow, prepared, startedAt, nowUtc, outcome,
+            data => data, ProactiveOutcomes.SkippedAiDeclined, null, evaluation.Decision, ct, aiToken);
+    }
 
+    private async Task RunWriterAsync(ProactiveWindow window, ProactiveChatConfig config, bool recordWindow,
+        BuildContextResult context, IReadOnlyList<(string Role, string Content)> history, DateTime nowUtc,
+        DecisionTrace decision, CancellationToken ct, CancellationToken aiToken)
+    {
+        if (AiCallScope.Current is { } operation) operation.Stage = "write";
+        var writerPrompt = ProactivePrompts.DecisionWriterSystemPrompt
+                           + "\n\n【你的身份与说话风格】\n" + BuildPersona(context);
+        var startedAt = _clock.GetUtcNow().UtcDateTime;
+        var prepared = await PrepareInputsAsync(window, config, context, history, writerPrompt, writerMode: true, nowUtc, aiToken);
+        var outcome = await _structuredAi.GetStructuredOutcomeAsync<ProactiveDraft>(
+            prepared.SystemPrompt, prepared.UserPrompt, prepared.Images, prepared.JudgeConfig, aiToken);
+        await CompleteLlmStageAsync(window, config, recordWindow, prepared, startedAt, nowUtc, outcome,
+            ToVerdict, ProactiveOutcomes.SkippedWriterDeclined, "写话阶段主动留空", decision, ct, aiToken);
+    }
+
+    private async Task CompleteLlmStageAsync<T>(
+        ProactiveWindow window, ProactiveChatConfig config, bool recordWindow, PreparedInputs prepared,
+        DateTime startedAt, DateTime nowUtc, StructuredOutcome<T> outcome, Func<T, ProactiveVerdict> map,
+        string declineOutcome, string? declineDetail, DecisionTrace? decision, CancellationToken ct, CancellationToken aiToken)
+        where T : class
+    {
         if (outcome.Result is null)
         {
             var (outcomeCode, detail) = outcome.FailureKind switch
@@ -196,28 +383,32 @@ public sealed class ProactiveWorkflow
                 _ => (ProactiveOutcomes.SkippedAiUnparsable, Truncate(outcome.RawContent, 160))
             };
             await WriteLogAsync(window,
-                new LogNote(outcomeCode, Detail: detail, Usage: outcome,
-                    MemoryCount: memoryCount, MemoryPromptChars: memoryChars,
-                    ImageCount: images.Count, DiagnosticsKnown: true), ct, recordWindow, aiEvaluated: true);
+                new LogNote(outcomeCode, Detail: detail, Model: outcome.Model,
+                    PromptTokens: outcome.PromptTokens, CompletionTokens: outcome.CompletionTokens,
+                    MemoryCount: prepared.MemoryCount, MemoryPromptChars: prepared.MemoryChars,
+                    ImageCount: prepared.Images.Count, DiagnosticsKnown: true, Decision: decision),
+                ct, recordWindow, aiEvaluated: true);
             return;
         }
 
         var tookMs = (long)(_clock.GetUtcNow().UtcDateTime - startedAt).TotalMilliseconds;
         _logger.LogInformation("择机评估完成 group={GroupId} 用时={Ms}ms 消息={Count} 附图={Images}/{Total}",
-            window.GroupId, tookMs, window.Messages.Count, images.Count, window.ImageCount);
+            window.GroupId, tookMs, window.Messages.Count, prepared.Images.Count, window.ImageCount);
 
-        var verdict = outcome.Result;
-        var data = verdict.Data;
+        var data = map(outcome.Result.Data);
         var line = ProactivePrompts.SanitizeLine(data.Line);
+        var model = outcome.Result.Model;
 
         // 唯一决策口：有话就说，没话就不说。不再有 should_speak 一票否决
         // （它曾把模型已经写好的那句话连同 token 一起丢掉）。
         if (line is null)
         {
             await WriteLogAsync(window,
-                new LogNote(ProactiveOutcomes.SkippedAiDeclined, data, Usage: outcome,
-                    MemoryCount: memoryCount, MemoryPromptChars: memoryChars,
-                    ImageCount: images.Count, DiagnosticsKnown: true), ct, recordWindow, aiEvaluated: true);
+                new LogNote(declineOutcome, data, Detail: declineDetail, Model: model,
+                    PromptTokens: outcome.PromptTokens, CompletionTokens: outcome.CompletionTokens,
+                    MemoryCount: prepared.MemoryCount, MemoryPromptChars: prepared.MemoryChars,
+                    ImageCount: prepared.Images.Count, DiagnosticsKnown: true, Decision: decision),
+                ct, recordWindow, aiEvaluated: true);
             return;
         }
 
@@ -229,7 +420,7 @@ public sealed class ProactiveWorkflow
         var speechCompletionTokens = 0;
         string? searchDetail = null;
 
-        if (ProactiveSpeech.ShouldSearch(config, context.EffectiveConfig, line, searchQuery))
+        if (ProactiveSpeech.ShouldSearch(config, prepared.Context.EffectiveConfig, line, searchQuery))
         {
             // 判定与改写共享同一条根期限。上游慢时剩余预算可能不够再撑一次完整调用，
             // 与其让改写撞死在期限上（连带把这次发言整个打成超时），不如直接发草稿——改写只是锦上添花。
@@ -244,17 +435,20 @@ public sealed class ProactiveWorkflow
                 if (AiCallScope.Current is { } operation) operation.Stage = "rewrite";
                 searchUsed = true;
                 var speech = await RewriteWithSearchAsync(
-                    window, context, data, line, searchQuery!, nowUtc, aiToken);
+                    window, prepared.Context, data, line, searchQuery!, nowUtc, aiToken);
                 speechPromptTokens = speech.PromptTokens;
                 speechCompletionTokens = speech.CompletionTokens;
 
                 if (speech.Declined)
                 {
                     await WriteLogAsync(window,
-                        new LogNote(ProactiveOutcomes.SkippedAfterSearch, data, null,
-                            "联网核实后模型选择不说", null, outcome,
-                            memoryCount, memoryChars, searchQuery, searchUsed,
-                            speechPromptTokens, speechCompletionTokens, images.Count, true), ct, recordWindow, aiEvaluated: true);
+                        new LogNote(ProactiveOutcomes.SkippedAfterSearch, data, Detail: "联网核实后模型选择不说",
+                            Model: model, PromptTokens: outcome.PromptTokens, CompletionTokens: outcome.CompletionTokens,
+                            MemoryCount: prepared.MemoryCount, MemoryPromptChars: prepared.MemoryChars,
+                            SearchQuery: searchQuery, SearchUsed: searchUsed,
+                            SpeechPromptTokens: speechPromptTokens, SpeechCompletionTokens: speechCompletionTokens,
+                            ImageCount: prepared.Images.Count, DiagnosticsKnown: true, Decision: decision),
+                        ct, recordWindow, aiEvaluated: true);
                     return;
                 }
 
@@ -267,7 +461,7 @@ public sealed class ProactiveWorkflow
 
         var usage = new AiChatResponse
         {
-            Model = verdict.Model,
+            Model = model,
             PromptTokens = outcome.PromptTokens + speechPromptTokens,
             CompletionTokens = outcome.CompletionTokens + speechCompletionTokens
         };
@@ -277,11 +471,12 @@ public sealed class ProactiveWorkflow
         var localId = data.StickerId is { ValueKind: JsonValueKind.Number } choice && choice.TryGetInt32(out var stickerId)
             ? (int?)stickerId : null;
         var onlineQuery = data.StickerQuery is { ValueKind: JsonValueKind.String } query ? query.GetString() : null;
-        var sticker = searchUsed ? null : GroupStickerReplies.Select(stickerChoices, localId, onlineQuery);
+        var sticker = searchUsed ? null : GroupStickerReplies.Select(prepared.StickerChoices, localId, onlineQuery);
         if (ProactiveObserveService.IsStale(window.LastMessageUtcAt, _clock.GetUtcNow().UtcDateTime, config))
         {
             await WriteLogAsync(window, new LogNote(ProactiveOutcomes.SkippedStale, data,
-                Detail: "话题已过期", Usage: outcome), ct, recordWindow, aiEvaluated: true);
+                Detail: "话题已过期", Model: model, PromptTokens: outcome.PromptTokens, CompletionTokens: outcome.CompletionTokens,
+                Decision: decision), ct, recordWindow, aiEvaluated: true);
             return;
         }
         _queue.BeginProactiveDelivery(window.GroupId, ct);
@@ -294,9 +489,11 @@ public sealed class ProactiveWorkflow
                 ? searchDetail
                 : $"{searchDetail}；{result.Detail}";
         await WriteLogAsync(window,
-            new LogNote(result.Outcome, data, line, logDetail, result.MessageId, outcome,
-                memoryCount, memoryChars, searchQuery, searchUsed,
-                speechPromptTokens, speechCompletionTokens, images.Count, true), ct, recordWindow, aiEvaluated: true);
+            new LogNote(result.Outcome, data, line, logDetail, result.MessageId, model,
+                outcome.PromptTokens, outcome.CompletionTokens,
+                prepared.MemoryCount, prepared.MemoryChars, searchQuery, searchUsed,
+                speechPromptTokens, speechCompletionTokens, prepared.Images.Count, true, decision),
+            ct, recordWindow, aiEvaluated: true);
 
         if (result.Outcome is not (ProactiveOutcomes.SentPassive or ProactiveOutcomes.SentActive))
         {
@@ -308,6 +505,123 @@ public sealed class ProactiveWorkflow
         await NotifySentAsync(window.GroupId, line, usage);
         _logger.LogInformation("择机发言已发出 group={GroupId} channel={Outcome} line={Line}",
             window.GroupId, result.Outcome, LogPrivacy.Content(line));
+    }
+
+    private async Task<PreparedInputs> PrepareInputsAsync(ProactiveWindow window, ProactiveChatConfig config,
+        BuildContextResult context, IReadOnlyList<(string Role, string Content)> history, string systemPrompt,
+        bool writerMode, DateTime nowUtc, CancellationToken aiToken)
+    {
+        // 窗口里的图片直接交给判定/写话这一调用来读，不另起一次"先描述图片再判断"的调用。
+        // 先筛再拼提示词：动图和失效链不附，"附了几张"才不会跟实际发出的对不上。
+        var images = await _ai.AttachableImagesAsync(window.CollectImages(config.MaxAttachedImages), aiToken);
+
+        // 群记忆：全局开关关了连库都不查；群级覆盖 false 表示这个群单独停用注入（摘要仍保留）
+        var memory = await LoadGroupMemoryAsync(window.GroupId, config, aiToken);
+        // 记的就是真正喂进去的那段：与 BuildUserPrompt 共用同一个字符串，留痕不会和实际对不上
+        var memoryText = memory?.Summary?.Trim();
+        var memoryCount = string.IsNullOrWhiteSpace(memoryText) ? 0 : 1;
+        var memoryChars = memoryCount == 0 ? 0 : memoryText!.Length;
+        var automatic = AutomaticMemoryRecall.Empty;
+        using var memoryScope = _scopeFactory.CreateScope();
+        var memoryGroup = await memoryScope.ServiceProvider.GetRequiredService<IConfigRepository>().GetGroupConfigAsync(window.GroupId, aiToken);
+        if (config.MemoryInjectionEnabled && memoryGroup?.MemoryInjectionEnabled != false)
+            automatic = await memoryScope.ServiceProvider.GetRequiredService<IAutomaticMemoryRecall>().RecallAsync(window.GroupId,
+                string.Join("\n", window.Messages.TakeLast(3).Select(m => m.Text)), window.LastMessageUtcAt, ct: aiToken);
+
+        // 判定/写话是内部决策与草稿，不该继承全局联网开关：联网只服务于最终话术改写。
+        var stageConfig = context.EffectiveConfig with { WebSearchEnabled = false };
+        var userPrompt = writerMode
+            ? ProactivePrompts.BuildWriterUserPrompt(window, history, images.Count, memoryText, nowUtc, automatic.Text)
+            : ProactivePrompts.BuildUserPrompt(window, history, images.Count, memoryText, nowUtc, automatic.Text);
+        if (automatic.Count > 0 && systemPrompt.Length + userPrompt.Length + images.Count * AiRequestBudget.ImageTokens + 136
+            > AiRequestBudget.InputBudget(stageConfig.MaxTokens, stageConfig.ContextWindowTokens, stageConfig.MaxInputTokens))
+        {
+            automatic = AutomaticMemoryRecall.Empty;
+            userPrompt = writerMode
+                ? ProactivePrompts.BuildWriterUserPrompt(window, history, images.Count, memoryText, nowUtc)
+                : ProactivePrompts.BuildUserPrompt(window, history, images.Count, memoryText, nowUtc);
+        }
+        memoryCount += automatic.Count;
+        memoryChars += automatic.Text.Length;
+
+        var stickerChoices = StickerChoices.Empty;
+        if (_stickerReplies is not null && _richUi?.UseMarkdown(window.GroupId) == true)
+        {
+            stickerChoices = await _stickerReplies.ChoicesAsync(window.GroupId, proactive: true, context.EffectiveConfig, aiToken);
+            var suffix = GroupStickerReplies.Prompt(stickerChoices, proactive: true);
+            var inputSize = systemPrompt.Length + userPrompt.Length + images.Count * AiRequestBudget.ImageTokens + 144;
+            if (inputSize + suffix.Length <= AiRequestBudget.InputBudget(
+                stageConfig.MaxTokens, stageConfig.ContextWindowTokens, stageConfig.MaxInputTokens))
+                systemPrompt += suffix;
+            else
+                stickerChoices = StickerChoices.Empty;
+        }
+
+        return new PreparedInputs(context, images, systemPrompt, userPrompt, stageConfig,
+            memoryCount, memoryChars, stickerChoices);
+    }
+
+    private static ProactiveVerdict ToVerdict(ProactiveDraft draft) => new()
+    {
+        Line = draft.Line,
+        StickerId = draft.StickerId,
+        StickerQuery = draft.StickerQuery,
+        Topic = draft.Topic,
+        Query = draft.Query,
+        ImageNote = draft.ImageNote,
+        Reason = draft.Reason
+    };
+
+    private async Task<DecisionRequest> BuildDecisionRequestAsync(ProactiveWindow window, ProactiveChatConfig config,
+        IReadOnlyList<(string Role, string Content)> history, IReadOnlySet<string>? fallbackSenderNames,
+        DateTime nowUtc, CancellationToken ct, bool isShadow = false)
+    {
+        // 按文本预算确定窗口后再下载图片，已裁掉的消息不占张数或字节预算。
+        var state = ProactiveDecisionStateBuilder.Build(window, history, nowUtc, fallbackSenderNames: fallbackSenderNames);
+        var kept = await ResolveDecisionImagesAsync(window, state.Window.Count, config, isShadow, ct);
+        if (kept.Count > 0)
+            state = ProactiveDecisionStateBuilder.WithImages(state, window, BuildDecisionImageMap(kept));
+        return new DecisionRequest(state, ProactiveDecisionQuestions.Build(config.Liveliness, withImages: kept.Count > 0))
+        {
+            IsShadow = isShadow,
+            Images = kept.Select(item => new DecisionImage(item.Image.MimeType, item.Image.Data)).ToList()
+        };
+    }
+
+    private async Task<List<(string Url, AiResolvedImage Image)>> ResolveDecisionImagesAsync(
+        ProactiveWindow window, int messageCount, ProactiveChatConfig config, bool isShadow, CancellationToken ct)
+    {
+        if (!config.DecisionModel.IncludeImages || config.MaxAttachedImages <= 0
+            || !_decisionModels.CanAttempt(config.DecisionModel, isShadow))
+            return [];
+        var limit = Math.Min(config.MaxAttachedImages, DecisionRequest.MaxImages);
+        var urls = window.CollectImages(limit, messageCount).Reverse().Distinct(StringComparer.Ordinal).ToList();
+        if (urls.Count == 0) return [];
+        var resolved = await Task.WhenAll(urls.Select(url => _imageResolver.ResolveAsync(url, ct)));
+        var keep = new List<(string Url, AiResolvedImage Image)>(urls.Count);
+        long total = 0;
+        for (var i = 0; i < urls.Count; i++)
+        {
+            var image = resolved[i];
+            if (image is null || !AiImageResolver.SupportedImageMime(image.MimeType)) continue;
+            if (total + image.Data.Length > AiImageResolver.MaxRequestImageBytes)
+            {
+                _logger.LogInformation("决策模型图片未附带（整请求图片总预算超限）bytes={Bytes} total={Total}",
+                    image.Data.Length, total);
+                continue;
+            }
+            total += image.Data.Length;
+            keep.Add((urls[i], image));
+        }
+        keep.Reverse(); // 最新图片优先占用预算，发送及编号仍按时间正序。
+        return keep;
+    }
+
+    private static Dictionary<string, int> BuildDecisionImageMap(IReadOnlyList<(string Url, AiResolvedImage Image)> images)
+    {
+        var map = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < images.Count; i++) map[images[i].Url] = i + 1;
+        return map;
     }
 
     /// <summary>判定提示词 = 择机规则 + 发言倾向 + 当前人设，保证真要开口时和 @ 回复是同一个人。</summary>
@@ -389,13 +703,51 @@ public sealed class ProactiveWorkflow
         return await scope.ServiceProvider.GetRequiredService<IGroupMemoryRepository>().GetAsync(groupId, ct);
     }
 
+    private sealed record PreparedInputs(
+        BuildContextResult Context,
+        IReadOnlyList<string> Images,
+        string SystemPrompt,
+        string UserPrompt,
+        AiConfig JudgeConfig,
+        int MemoryCount,
+        int MemoryChars,
+        StickerChoices StickerChoices);
+
+    private sealed class EvaluationState
+    {
+        public bool AiEvaluated { get; set; }
+        public DecisionTrace? Decision { get; set; }
+    }
+
+    private sealed record DecisionTrace(
+        string Source,
+        string? Provider = null,
+        string? Model = null,
+        double? Probability = null,
+        double? Threshold = null,
+        int PromptTokens = 0,
+        int CompletionTokens = 0,
+        double? ValueExpected = null,
+        string? Blocker = null,
+        IReadOnlyDictionary<string, double>? ValueProbabilities = null,
+        IReadOnlyDictionary<string, double>? BlockerProbabilities = null,
+        bool? Passed = null,
+        string? FailureKind = null,
+        string? FailureDetail = null,
+        string? FallbackReason = null,
+        long? LatencyMs = null,
+        int? Images = null,
+        Task<DecisionTrace>? Pending = null);
+
     private readonly record struct LogNote(
         string Outcome,
         ProactiveVerdict? Data = null,
         string? Line = null,
         string? Detail = null,
         string? SentMessageId = null,
-        StructuredOutcome<ProactiveVerdict>? Usage = null,
+        string? Model = null,
+        int PromptTokens = 0,
+        int CompletionTokens = 0,
         int MemoryCount = 0,
         int MemoryPromptChars = 0,
         string? SearchQuery = null,
@@ -403,7 +755,8 @@ public sealed class ProactiveWorkflow
         int SpeechPromptTokens = 0,
         int SpeechCompletionTokens = 0,
         int ImageCount = 0,
-        bool DiagnosticsKnown = false);
+        bool DiagnosticsKnown = false,
+        DecisionTrace? Decision = null);
 
     /// <summary>第二阶段结果。Line 与 Declined 互斥；两者都空表示调用失败，调用方退回草稿。</summary>
     private readonly record struct SpeechRewrite(
@@ -417,7 +770,9 @@ public sealed class ProactiveWorkflow
         {
             using var scope = _scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.ProactiveChatLogs.Add(new ProactiveChatLogEntity
+            var decision = note.Decision;
+            if (decision?.Pending is { IsCompletedSuccessfully: true } ready) decision = ready.Result;
+            var log = new ProactiveChatLogEntity
             {
                 GroupId = window.GroupId,
                 EvaluatedAt = _clock.GetUtcNow().UtcDateTime,
@@ -443,15 +798,19 @@ public sealed class ProactiveWorkflow
                 Reason = Truncate(note.Data?.Reason),
                 Detail = Truncate(note.Detail),
                 SentMessageId = note.SentMessageId,
-                Model = note.Usage?.Model,
-                PromptTokens = note.Usage?.PromptTokens ?? 0,
-                CompletionTokens = note.Usage?.CompletionTokens ?? 0,
+                Model = note.Model,
+                PromptTokens = note.PromptTokens,
+                CompletionTokens = note.CompletionTokens,
                 SearchQuery = Truncate(note.SearchQuery, ProactivePrompts.MaxQueryChars),
                 SearchUsed = note.SearchUsed,
                 SpeechPromptTokens = note.SpeechPromptTokens,
-                SpeechCompletionTokens = note.SpeechCompletionTokens
-            });
+                SpeechCompletionTokens = note.SpeechCompletionTokens,
+            };
+            ApplyDecision(log, decision);
+            db.ProactiveChatLogs.Add(log);
             await db.SaveChangesAsync(ct);
+            if (decision?.Pending is { } pending)
+                _ = TrackShadow(CompleteShadowLogAsync(log.Id, pending));
 
             // 每条留痕（说与不说都算）都推给面板：择机页的今日统计与决策留痕
             // 靠这个事件自动更新，否则管理员看到的一直是进页时的旧数字。
@@ -467,6 +826,41 @@ public sealed class ProactiveWorkflow
         {
             _logger.LogWarning(ex, "择机发言留痕写入失败 group={GroupId}", window.GroupId);
         }
+    }
+
+    private static void ApplyDecision(ProactiveChatLogEntity log, DecisionTrace? decision)
+    {
+        log.DecisionSource = decision?.Source ?? ProactiveDecisionSources.LlmJudge;
+        log.DecisionModel = decision?.Model;
+        log.DecisionProbability = decision?.Probability;
+        log.DecisionThreshold = decision?.Threshold;
+        log.DecisionPromptTokens = decision?.PromptTokens ?? 0;
+        log.DecisionCompletionTokens = decision?.CompletionTokens ?? 0;
+        log.DecisionJson = SerializeDecision(decision);
+    }
+
+    private static string? SerializeDecision(DecisionTrace? trace)
+    {
+        if (trace is null) return null;
+        return JsonSerializer.Serialize(new
+        {
+            trace.Source,
+            QuestionSetVersion = ProactiveDecisionQuestions.Version,
+            trace.Provider,
+            trace.Model,
+            trace.Probability,
+            trace.Threshold,
+            trace.ValueExpected,
+            trace.Blocker,
+            trace.ValueProbabilities,
+            trace.BlockerProbabilities,
+            trace.Passed,
+            trace.FailureKind,
+            trace.FailureDetail,
+            trace.FallbackReason,
+            trace.LatencyMs,
+            trace.Images
+        }, DecisionJsonOptions);
     }
 
     private async Task NotifySentAsync(string groupId, string line, AiChatResponse usage)

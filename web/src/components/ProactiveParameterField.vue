@@ -12,7 +12,7 @@
     <div class="field-control">
       <el-radio-group v-if="field.type === 'choice'" :model-value="modelValue" :disabled="locked"
         :aria-labelledby="`${id}-label`" @change="$emit('update:modelValue', $event)">
-        <el-radio-button :value="0">克制</el-radio-button><el-radio-button :value="1">正常</el-radio-button><el-radio-button :value="2">主动</el-radio-button>
+        <el-radio-button v-for="option in choiceOptions" :key="option.value" :value="option.value">{{ option.label }}</el-radio-button>
       </el-radio-group>
       <template v-else-if="field.type === 'quiet'">
         <el-select class="hour-select" :model-value="modelValue[0]" :disabled="locked" aria-label="静默开始时间"
@@ -31,9 +31,9 @@
       <template v-else>
         <!-- 当前组件库仅在挂载时写入输入框的 aria-disabled；切换继承状态时重建以同步可访问状态。 -->
         <el-input-number :key="locked ? 'locked' : 'editable'" :id="id" :model-value="modelValue" :disabled="locked" :min="field.min" :max="field.max"
-          :step="field.step || 1" :precision="0" :controls="false" :aria-label="field.label"
+          :step="field.step || (field.precision ? 0.05 : 1)" :precision="field.precision ?? 0" :controls="false" :aria-label="field.label"
           @change="$emit('update:modelValue', $event)" />
-        <span class="field-unit">{{ field.unit }}</span>
+        <span v-if="field.unit" class="field-unit">{{ field.unit }}</span>
       </template>
     </div>
     <p class="field-hint">{{ field.hint }}</p>
@@ -42,10 +42,13 @@
 <script setup>
 import { computed, useId } from 'vue'
 import { hourText } from '../proactiveParameters'
-const props = defineProps({ field: { type: Object, required: true }, modelValue: [Number, Boolean, Array], global: Boolean, inherited: Boolean, disabled: Boolean })
+const props = defineProps({ field: { type: Object, required: true }, modelValue: [Number, Boolean, Array, String], global: Boolean, inherited: Boolean, disabled: Boolean })
 defineEmits(['source', 'update:modelValue'])
 const id = `proactive-field-${useId()}`
 const locked = computed(() => props.disabled || (!props.global && props.inherited))
+const choiceOptions = computed(() => props.field.options || [
+  { value: 0, label: '克制' }, { value: 1, label: '正常' }, { value: 2, label: '主动' }
+])
 </script>
 <style scoped>
 .parameter-field { min-width: 0; padding: 18px 0; }

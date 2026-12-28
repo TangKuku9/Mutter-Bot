@@ -18,6 +18,14 @@ public static class ProactiveOutcomes
     /// <summary>联网核实后模型选择不说（草稿可能有误或已无必要），不降级成草稿硬发。</summary>
     public const string SkippedAfterSearch = "skipped_after_search";
     public const string SkippedAiUnavailable = "skipped_ai_unavailable";
+    /// <summary>决策模型判为不发言，未调用主 LLM。</summary>
+    public const string SkippedDecisionDeclined = "skipped_decision_declined";
+    /// <summary>决策模型未配置/熔断中且失败策略为跳过，未发起任何模型请求。</summary>
+    public const string SkippedDecisionUnavailable = "skipped_decision_unavailable";
+    /// <summary>决策模型请求已发起但失败，且失败策略为跳过。</summary>
+    public const string FailedDecisionCall = "failed_decision_call";
+    /// <summary>决策模型已通过，但写话阶段主动留空（安全阀）。</summary>
+    public const string SkippedWriterDeclined = "skipped_writer_declined";
     public const string FailedAiCall = "failed_ai_call";
     public const string SkippedAiTruncated = "skipped_ai_truncated";
     public const string SkippedAiUnparsable = "skipped_ai_unparsable";
@@ -41,6 +49,7 @@ public static class ProactiveOutcomes
         SkippedQuietHours, SkippedCooldown, SkippedGroupCap, SkippedGlobalCap,
         SkippedAiDeclined, SkippedAfterSearch, SkippedAiUnavailable, SkippedAiTruncated,
         SkippedAiUnparsable, SkippedAiBusy, SkippedStale, SkippedDisabled, SkippedDuplicate, SkippedCancelled,
+        SkippedDecisionDeclined, SkippedDecisionUnavailable, FailedDecisionCall, SkippedWriterDeclined,
         FailedAiCall, FailedReceiverRejected, FailedRateLimited, FailedNoChannel, FailedApiError,
         DeliveryUnknown
     };
@@ -53,7 +62,7 @@ public static class ProactiveOutcomes
     private static readonly HashSet<string> BeforeAi = new(StringComparer.Ordinal)
     {
         SkippedStale, SkippedDisabled, SkippedQuietHours, SkippedCooldown, SkippedGroupCap, SkippedGlobalCap,
-        SkippedAiUnavailable, SkippedAiBusy
+        SkippedAiUnavailable, SkippedAiBusy, SkippedDecisionUnavailable
     };
 
     public static bool IsKnown(string? value) => value is not null && Known.Contains(value);

@@ -1,3 +1,5 @@
+import { decisionPathLabel } from './proactiveParameters.js'
+
 export function quietHoursText(config) {
   if (!config) return '—'
   const { quietStartHour: start, quietEndHour: end } = config
@@ -9,6 +11,19 @@ export function quietHoursText(config) {
 export function todayDecisionCount(status) {
   const value = status?.todayDecisions ?? status?.todayEvaluations
   return Number.isFinite(value) ? value : null
+}
+
+export function todayDecisionModelDeclined(status) {
+  const value = status?.todayDecisionModelDeclined
+  return Number.isFinite(value) ? value : null
+}
+
+export function decisionPathSummary(status) {
+  if (!status?.decisionPath) return '—'
+  const label = decisionPathLabel(status.decisionPath)
+  const threshold = Number.isFinite(status.decisionThreshold) ? `（阈值 ${status.decisionThreshold.toFixed(2)}）` : ''
+  const missing = status.decisionPath !== 'llm' && status.decisionModelConfigured === false ? ' · 连接未配置' : ''
+  return `${label}${threshold}${missing}`
 }
 
 export function isQuietNow(config, now = Date.now()) {

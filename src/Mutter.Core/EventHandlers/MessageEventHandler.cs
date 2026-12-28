@@ -295,7 +295,8 @@ public class MessageEventHandler
         }
         else if (route.ShouldObserve)
         {
-            _observe.Observe(evt.GroupOpenid, senderName, parsed.PlainText, evt.Id, parsed.ImageUrls);
+            _observe.Observe(evt.GroupOpenid, senderName, parsed.PlainText, evt.Id, parsed.ImageUrls,
+                senderNameIsId: senderName == senderId);
         }
     }
 

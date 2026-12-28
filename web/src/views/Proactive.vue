@@ -1,8 +1,14 @@
 <template>
   <div>
     <ProactiveOverview v-model:enabled="form.enabled" :config="savedConfig" :status="status"
-      :dirty="dirty" :saving="saving" :refreshing="refreshing" :stale="statusStale"
+      :dirty="dirty" :saving="saving" :refreshing="refreshing" :stale="statusStale" :save-conflict="globalConflict"
       @change="markDirty" @save="save" @refresh="loadAll" @help="openHelp('enabled')" />
+
+    <el-alert v-if="globalConflict" type="warning" :closable="false" show-icon class="global-conflict">
+      <template #title>全局择机参数已更新。重新读取会丢弃全局草稿，保留群设置和连接草稿。
+        <el-button link type="primary" :disabled="saving || refreshing" @click="loadAll(true)">重新读取全局参数</el-button>
+      </template>
+    </el-alert>
 
     <el-alert v-if="form.webSearchEnabled && status.aiWebSearchEnabled === false" type="warning"
       :closable="false" show-icon style="margin-top: 16px">
@@ -18,9 +24,11 @@
     </el-alert>
 
     <ProactiveParameters ref="parametersPanel" v-model:global-config="form" :saved-global="savedConfig"
-      :saving-global="saving" :refreshing="refreshing" :dirty-global="dirty"
+      :saving-global="saving" :refreshing="refreshing" :dirty-global="dirty" :global-conflict="globalConflict"
       @change-global="markDirty" @save-global="save" @reset-global="resetConfig"
       @dirty-groups="groupDirty = $event" @groups-changed="loadStatus().catch(() => {})" />
+
+    <ProactiveDecisionModelCard ref="decisionModelPanel" @dirty="decisionDirty = $event" @saved="onDecisionModelSaved" />
 
     <el-card shadow="never" style="margin-top: 16px">
       <template #header>
@@ -74,15 +82,26 @@
             <el-tag size="small" :type="outcomeType(row.outcome)">{{ outcomeLabel(row.outcome) }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="决策" width="160">
+          <template #default="{ row }">
+            <el-tooltip v-if="showDecision(row)" :content="decisionTooltip(row)" :disabled="!decisionTooltip(row)" placement="top">
+              <span class="decision-cell">
+                <el-tag size="small" :type="decisionSourceType(row.decisionSource)" effect="plain">{{ decisionSourceLabel(row.decisionSource) }}</el-tag>
+                <small v-if="row.decisionProbability != null">p={{ fmtProb(row.decisionProbability, row.decisionThreshold) }} / 阈值 {{ fmtProb(row.decisionThreshold) }}</small>
+                <small v-else-if="row.decisionThreshold != null">阈值 {{ fmtProb(row.decisionThreshold) }}</small>
+              </span>
+            </el-tooltip>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="说了什么 / 为什么没说" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">{{ row.line || row.reason || row.detail || row.topic || '-' }}</template>
         </el-table-column>
         <el-table-column prop="model" label="模型" width="130" show-overflow-tooltip />
         <el-table-column label="tokens" width="90">
           <template #default="{ row }">
-            <el-tooltip :content="`判定 ${row.promptTokens + row.completionTokens} / 改写 ${(row.speechPromptTokens || 0) + (row.speechCompletionTokens || 0)}`"
-              placement="top">
-              <span>{{ row.promptTokens + row.completionTokens + (row.speechPromptTokens || 0) + (row.speechCompletionTokens || 0) }}</span>
+            <el-tooltip :content="tokenBreakdown(row)" placement="top">
+              <span>{{ totalTokens(row) }}</span>
             </el-tooltip>
           </template>
         </el-table-column>
@@ -107,6 +126,8 @@ import { useParamHelp } from '../paramHelp'
 import ParamHelpDrawer from '../components/ParamHelpDrawer.vue'
 import ProactiveOverview from '../components/ProactiveOverview.vue'
 import ProactiveParameters from '../components/ProactiveParameters.vue'
+import ProactiveDecisionModelCard from '../components/ProactiveDecisionModelCard.vue'
+import { decisionSourceLabel, formatDecisionProbability as fmtProb } from '../proactiveDecisionModel'
 import { defaultProactiveConfig, invalidParameterField } from '../proactiveParameters'
 
 const outcomeMap = {
@@ -119,6 +140,10 @@ const outcomeMap = {
   skipped_ai_declined: ['AI 没话可说', 'info'],
   skipped_after_search: ['联网后放弃', 'info'],
   skipped_ai_unavailable: ['AI 不可用', 'warning'],
+  skipped_decision_declined: ['决策模型未通过', 'info'],
+  skipped_decision_unavailable: ['决策模型不可用', 'warning'],
+  failed_decision_call: ['决策模型失败', 'danger'],
+  skipped_writer_declined: ['写话阶段留白', 'info'],
   failed_ai_call: ['AI 调用失败', 'danger'],
   skipped_ai_truncated: ['AI 输出被截断', 'warning'],
   skipped_ai_unparsable: ['AI 输出无法解析', 'warning'],
@@ -136,6 +161,7 @@ const outcomeOptions = Object.entries(outcomeMap).map(([value, v]) => ({ value, 
 
 const form = ref(emptyForm())
 const savedConfig = ref(null)
+const globalConflict = ref(false)
 const status = ref({})
 const statusStale = ref(false)
 const refreshing = ref(false)
@@ -147,8 +173,9 @@ const filterOutcome = ref('')
 const saving = ref(false)
 const logsLoading = ref(false)
 const logsError = ref(false)
-const dirty = ref(false), groupDirty = ref(false), parametersPanel = ref(null)
-const anyDirty = computed(() => dirty.value || groupDirty.value)
+const dirty = ref(false), groupDirty = ref(false), decisionDirty = ref(false)
+const parametersPanel = ref(null), decisionModelPanel = ref(null)
+const anyDirty = computed(() => dirty.value || groupDirty.value || decisionDirty.value)
 
 const HELP_ORDER = ['enabled']
 const HELP = {
@@ -168,19 +195,48 @@ function emptyForm() { return defaultProactiveConfig() }
 const fmt = (s) => (s ? new Date(s + (s.endsWith('Z') ? '' : 'Z')).toLocaleString('zh-CN', { hour12: false }) : '-')
 const outcomeLabel = (o) => outcomeMap[o]?.[0] || o
 const outcomeType = (o) => outcomeMap[o]?.[1] || 'info'
+const decisionSourceType = source => ({ decision_model: 'primary', llm_fallback: 'warning', shadow: 'info' }[source] || 'info')
+const showDecision = row => !!row.decisionSource && row.decisionSource !== 'llm_judge'
+  || row.decisionProbability != null || row.decisionThreshold != null
+const parseDecision = json => {
+  if (!json) return null
+  try { return JSON.parse(json) } catch { return null }
+}
+const decisionTooltip = row => {
+  const decision = parseDecision(row.decisionJson)
+  if (!decision) return ''
+  const parts = []
+  if (decision.model) parts.push(`模型 ${decision.model}`)
+  if (Number(decision.images) > 0) parts.push(`决策附图 ${Number(decision.images)} 张`)
+  if (decision.passed != null) parts.push(decision.passed ? '已达到阈值' : '低于阈值')
+  if (decision.valueExpected != null) parts.push(`价值分 ${Number(decision.valueExpected).toFixed(2)}`)
+  if (decision.blocker && decision.blocker !== 'none') parts.push(`阻断项 ${decision.blocker}`)
+  if (decision.failureKind) parts.push(`失败 ${decision.failureKind}${decision.failureDetail ? `：${decision.failureDetail}` : ''}`)
+  if (decision.fallbackReason) parts.push(`退回原因 ${decision.fallbackReason}`)
+  if (decision.latencyMs != null) parts.push(`${decision.latencyMs} ms`)
+  parts.push(`决策模型 tokens ${decisionTokens(row)}`)
+  return parts.join(' · ')
+}
+const decisionTokens = row => (row.decisionPromptTokens || 0) + (row.decisionCompletionTokens || 0)
+const modelTokens = row => (row.promptTokens || 0) + (row.completionTokens || 0)
+const speechTokens = row => (row.speechPromptTokens || 0) + (row.speechCompletionTokens || 0)
+const totalTokens = row => decisionTokens(row) + modelTokens(row) + speechTokens(row)
+const tokenBreakdown = row => `决策模型 ${decisionTokens(row)} / 判定·写话 ${modelTokens(row)} / 联网改写 ${speechTokens(row)}`
 const markDirty = () => { dirty.value = true }
 useUnsavedChanges(anyDirty)
 const logRequest = new LatestRequest()
 const statusRequest = new LatestRequest()
 
-const loadConfig = async () => {
-  if (dirty.value) return
+const loadConfig = async (discard = false) => {
+  if (dirty.value && !discard) return
   const { data } = await api.get('/proactive/config')
+  if (disposed) return
   // 刷新期间也可能开始编辑，返回的配置不能覆盖本地草稿。
   savedConfig.value = { ...emptyForm(), ...data }
-  if (dirty.value) return
+  if (dirty.value && !discard) return
   form.value = { ...emptyForm(), ...data }
   dirty.value = false
+  globalConflict.value = false
 }
 
 const loadStatus = async () => {
@@ -220,7 +276,7 @@ const resetConfig = () => { if (savedConfig.value) { form.value = { ...savedConf
 
 let saveController = null
 const save = async () => {
-  if (saving.value || refreshing.value || !savedConfig.value) return
+  if (saving.value || refreshing.value || !savedConfig.value || globalConflict.value) return
   const invalid = invalidParameterField(form.value, true)
   if (invalid) { ElMessage.warning(`请填写有效的${invalid}后再保存`); return }
   saving.value = true
@@ -232,20 +288,25 @@ const save = async () => {
     form.value = { ...emptyForm(), ...data.config }
     savedConfig.value = { ...form.value }
     dirty.value = false
-    await loadStatus()
-  } catch { /* API 层提示失败；未成功保存时保留草稿。 */ }
+    await Promise.allSettled([loadStatus(), decisionModelPanel.value?.refresh()])
+  } catch (error) {
+    if (!disposed && error.response?.status === 409) globalConflict.value = true
+  }
   finally {
     saving.value = false
     saveController = null
   }
 }
 
-const loadAll = async () => {
-  if (refreshing.value) return
+const onDecisionModelSaved = () => { loadStatus().catch(() => {}) }
+
+const loadAll = async (discardGlobal = false) => {
+  if (saving.value || refreshing.value) return
   refreshing.value = true
   try {
     // 等所有刷新请求结束再开放保存；某个请求失败也不提前解除保护。
-    await Promise.allSettled([loadConfig(), loadStatus(), loadLogs(), parametersPanel.value?.refresh()])
+    await Promise.allSettled([loadConfig(discardGlobal), loadStatus(), loadLogs(),
+      parametersPanel.value?.refresh(), decisionModelPanel.value?.refresh()])
   }
   finally { refreshing.value = false }
 }
@@ -290,5 +351,8 @@ onUnmounted(disconnectHub)
 <style scoped>
 .card-head { display: flex; justify-content: space-between; align-items: center; }
 .logs-error { margin-bottom: 12px; }
+.global-conflict { margin-top: 16px; }
+.decision-cell { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.decision-cell small { color: var(--panel-text-muted); font-size: 11px; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .hint { color: var(--el-text-color-secondary); font-size: 12px; margin-left: 10px; }
 </style>

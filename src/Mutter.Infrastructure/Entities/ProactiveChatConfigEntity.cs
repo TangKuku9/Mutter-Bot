@@ -36,5 +36,14 @@ public class ProactiveChatConfigEntity
     /// <summary>是否把群记忆注入择机判定（群级可覆盖），见 <see cref="ProactiveChatConfig.MemoryInjectionEnabled"/>。</summary>
     public bool MemoryInjectionEnabled { get; set; } = true;
 
+    /// <summary>发言决策通路（llm / decision_model / shadow），可分群覆盖。</summary>
+    public string DecisionPath { get; set; } = DecisionModelConfig.PathLlm;
+
+    /// <summary>决策模型通过阈值，可分群覆盖。</summary>
+    public double DecisionThreshold { get; set; } = DecisionModelConfig.DefaultThreshold;
+
+    /// <summary>决策模型连接配置 JSON（含密钥，面板读取时打码，不参与群级覆盖）。</summary>
+    public string DecisionModelJson { get; set; } = string.Empty;
+
     public DateTime UpdatedAt { get; set; }
 }

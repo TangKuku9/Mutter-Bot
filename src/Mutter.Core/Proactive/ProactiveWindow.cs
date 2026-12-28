@@ -5,7 +5,7 @@ namespace Mutter.Core.Proactive;
 /// <summary>观察窗口里的一条群聊消息。ImageUrls 是图片类消息的官方临时下载链，有时效。</summary>
 public readonly record struct ObservedMessage(
     string SenderName, string Text, string MessageId, DateTime UtcAt,
-    IReadOnlyList<string>? ImageUrls = null);
+    IReadOnlyList<string>? ImageUrls = null, bool SenderNameIsId = false);
 
 /// <summary>
 /// 一次评估的输入快照：攒到的窗口消息 + 最后一条消息的被动回复槽位。
@@ -81,12 +81,12 @@ public sealed class ProactiveWindow
         string.IsNullOrEmpty(text) ? string.Empty : MultiSpace.Replace(text, string.Empty).Trim();
 
     /// <summary>窗口内最近 max 张图片的下载链，按时间正序。取最近的是因为官方 URL 约一小时后失效。</summary>
-    public IReadOnlyList<string> CollectImages(int max)
+    public IReadOnlyList<string> CollectImages(int max, int? recentMessageCount = null)
     {
         if (max <= 0) return Array.Empty<string>();
 
         var all = new List<string>();
-        foreach (var m in Messages)
+        foreach (var m in Messages.TakeLast(recentMessageCount ?? Messages.Count))
             if (m.ImageUrls is { Count: > 0 })
                 all.AddRange(m.ImageUrls);
 

@@ -6,6 +6,9 @@ namespace Mutter.Core.Models;
 public class BuildContextResult
 {
     public List<(string Role, string Content)> Messages { get; set; } = new();
+    /// <summary>仅供择机决策在本地替换历史昵称中用作占位的成员 ID。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlySet<string>? FallbackSenderNames { get; init; }
     public AiConfig EffectiveConfig { get; set; } = new();
     public int EstimatedTokens { get; set; }
     public int MessageCount { get; set; }
