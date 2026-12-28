@@ -1,4 +1,4 @@
-using System.Text;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Mutter.Core.Models.Config;
@@ -25,15 +25,22 @@ public sealed class DeepseekProvider(HttpClient httpClient, ILogger<DeepseekProv
         var endpoint = ResolveEndpoint(config.BaseUrl);
         RequireHttpUrl(endpoint);
 
-        var body = new Dictionary<string, object>
+        var count = Math.Clamp(config.MaxResults, 1, ExternalSearchConfig.CeilingMaxResults);
+        var body = new Dictionary<string, object> { ["count"] = count };
+        if (!config.QueryImage.IsEmpty)
         {
-            ["query"] = query,
-            ["count"] = Math.Clamp(config.MaxResults, 1, ExternalSearchConfig.CeilingMaxResults)
-        };
+            body["type"] = "image_to_image";
+            // System.Text.Json 将字节序列写为纯 Base64，不传 QQ 临时链接或 data URI。
+            body["image"] = new { base64 = config.QueryImage };
+        }
+        else if (config.IncludeReplyImages)
+            body["type"] = "text_to_image";
+        if (!string.IsNullOrWhiteSpace(query))
+            body["query"] = query;
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json")
+            Content = JsonContent.Create(body)
         };
         request.Headers.Authorization = new("Bearer", config.ApiKey);
         request.Headers.Add("Accept", "application/json");
@@ -45,17 +52,32 @@ public sealed class DeepseekProvider(HttpClient httpClient, ILogger<DeepseekProv
             throw new WebSearchRequestException(WebSearchFailureKind.InvalidResponse, null, "缺少 results 数组");
 
         var hits = new List<WebSearchHit>();
+        var images = new List<WebSearchImage>();
         foreach (var item in results.EnumerateArray())
         {
+            if (hits.Count >= count) break;
             if (item.ValueKind != JsonValueKind.Object) continue;
             var title = ReadString(item, "title");
             var url = ReadString(item, "url");
             var snippet = ReadString(item, "summary", "snippet", "content");
+            if (config.IncludeReplyImages)
+            {
+                var source = SearchReplyMarkdown.PublicUrl(url);
+                item.TryGetProperty("image", out var image);
+                var picture = SearchReplyMarkdown.PublicUrl(ReadString(image, "url"), httpsOnly: true)
+                    ?? SearchReplyMarkdown.PublicUrl(ReadString(image, "thumbnail_url"), httpsOnly: true)
+                    ?? SearchReplyMarkdown.PublicUrl(ReadString(image, "originurl"), httpsOnly: true);
+                if (picture is not null && images.Count < Math.Min(count, 4) && !images.Any(i => i.Url == picture))
+                    images.Add(ReadImage(image, picture, source));
+                if (source is null) continue;
+                url = source;
+                if (title.Length == 0) title = ReadString(image, "image_alt");
+                if (title.Length == 0) title = "图片来源";
+            }
             if (title.Length == 0 || url.Length == 0) continue;
             hits.Add(new WebSearchHit { Title = title, Url = url, Snippet = snippet });
-            if (hits.Count >= config.MaxResults) break;
         }
-        return new WebSearchOutcome { Hits = hits };
+        return new WebSearchOutcome { Hits = hits, Images = images };
     }
 
     /// <summary>

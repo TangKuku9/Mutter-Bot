@@ -65,6 +65,15 @@ public static class ProactiveOverridesCodec
             case "allowactivechannel": v.AllowActiveChannel = value.GetBoolean(); return true;
             case "activepergroupperminute": v.ActivePerGroupPerMinute = value.GetInt32(); return true;
             case "activepergroupperday": v.ActivePerGroupPerDay = value.GetInt32(); return true;
+            case "decisionpath":
+                if (value.ValueKind != JsonValueKind.String) throw new FormatException();
+                v.DecisionPath = value.GetString();
+                return true;
+            case "decisionthreshold":
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var threshold))
+                    throw new FormatException();
+                v.DecisionThreshold = threshold;
+                return true;
             default: return false;
         }
     }

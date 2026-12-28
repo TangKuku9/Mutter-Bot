@@ -6,7 +6,7 @@
         <p>观察群聊，在合适的时机自然接话。</p>
       </div>
       <div class="overview-actions">
-        <label class="overview-enable"><span>启用</span><el-switch :model-value="enabled" :disabled="!config || saving" aria-label="启用择机发言" @change="changeEnabled" /></label>
+        <label class="overview-enable"><span>启用</span><el-switch :model-value="enabled" :disabled="!config || saving || refreshing" aria-label="启用择机发言" @change="changeEnabled" /></label>
         <ParamHelpButton label="择机发言开关说明" @click="$emit('help')" />
         <el-button size="small" :loading="refreshing" :disabled="saving" @click="$emit('refresh')">刷新</el-button>
       </div>
@@ -18,12 +18,13 @@
     </div>
     <div v-if="dirty" class="overview-draft" role="status">
       <span>配置有未保存的修改，保存后生效</span>
-      <el-button type="primary" size="small" :loading="saving" :disabled="!config || refreshing" @click="$emit('save')">保存配置</el-button>
+      <el-button type="primary" size="small" :loading="saving" :disabled="!config || refreshing || saveConflict" @click="$emit('save')">保存配置</el-button>
     </div>
 
     <dl class="overview-metrics" aria-label="择机发言概览">
       <div><dt>今日接话</dt><dd><strong>{{ number(status.todaySent) }}</strong><span>次</span></dd><p>已成功发送</p></div>
       <div><dt>今日决策</dt><dd><strong>{{ number(todayDecisionCount(status)) }}</strong><span>次</span></dd><p>AI 实际评估，含决定不发言</p></div>
+      <div><dt>决策模型拦截</dt><dd><strong>{{ number(todayDecisionModelDeclined(status)) }}</strong><span>次</span></dd><p>决策模型判为不发言</p></div>
       <div><dt>参与群聊</dt><dd><strong>{{ number(status.participatingGroups) }}</strong><span>个</span></dd><p>群响应与择机均已开启</p></div>
     </dl>
 
@@ -37,6 +38,7 @@
           <ul><li v-for="window in pendingWindows" :key="window.groupId"><span>{{ window.name || window.groupId }}</span><span>{{ number(window.pending) }} 条消息</span></li></ul>
         </details>
       </div>
+      <div><el-icon aria-hidden="true"><Operation /></el-icon><span>发言决策 <b>{{ decisionPathSummary(status) }}</b></span></div>
       <div><el-icon aria-hidden="true"><Moon /></el-icon><span><template v-if="quietHoursText(config) !== '不静默'">静默 </template><b>{{ quietHoursText(config) }}</b><span v-if="quietHoursText(config) !== '不静默'" class="context-note">（北京时间）</span></span></div>
       <div><el-icon aria-hidden="true"><Collection /></el-icon><span>今日参考群记忆 <b>{{ number(status.todayMemoryInjections) }} 次</b></span></div>
     </div>
@@ -67,9 +69,9 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ArrowRight, Clock, Collection, Connection, Moon } from '@element-plus/icons-vue'
+import { ArrowRight, Clock, Collection, Connection, Moon, Operation } from '@element-plus/icons-vue'
 import ParamHelpButton from './ParamHelpButton.vue'
-import { proactiveRuntime, quietHoursText, todayDecisionCount } from '../proactiveOverview'
+import { decisionPathSummary, proactiveRuntime, quietHoursText, todayDecisionCount, todayDecisionModelDeclined } from '../proactiveOverview'
 
 const props = defineProps({
   status: { type: Object, required: true },
@@ -77,6 +79,7 @@ const props = defineProps({
   enabled: Boolean,
   dirty: Boolean,
   saving: Boolean,
+  saveConflict: Boolean,
   refreshing: Boolean,
   stale: Boolean
 })
@@ -117,7 +120,7 @@ onUnmounted(() => clearInterval(clockTimer))
 .runtime-success .runtime-dot { color: var(--el-color-success); }
 .runtime-warning { color: var(--el-color-warning); }
 .overview-draft { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding: 10px 12px; background: var(--el-color-warning-light-9); color: var(--el-color-warning); border-radius: 8px; font-size: 13px; }
-.overview-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 26px 0 22px; }
+.overview-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; margin: 26px 0 22px; }
 .overview-metrics dt { color: var(--panel-text-muted); font-size: 13px; }
 .overview-metrics dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px; margin: 5px 0; color: var(--panel-text-muted); font-size: 13px; }
 .overview-metrics strong { color: var(--panel-text); font-size: 30px; line-height: 1.4; font-weight: 600; letter-spacing: -.5px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -151,6 +154,9 @@ html.compact .overview-metrics { margin-top: 20px; margin-bottom: 18px; }
 html.compact .overview-runtime { margin-top: 16px; }
 html.compact .overview-context { padding-top: 14px; }
 html.compact .overview-details { margin-top: 16px; }
+@media (max-width: 760px) {
+  .overview-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 600px) {
   .overview-metrics { gap: 10px; margin-top: 22px; }
   .overview-metrics strong { font-size: 27px; }

@@ -23,7 +23,7 @@ public sealed class ProactiveObserveService
     /// <summary>采集一条非 @ 群聊消息进本群窗口。文本为空或纯 @ 段则忽略。</summary>
     public void Observe(
         string groupId, string senderName, string text, string messageId,
-        IReadOnlyList<string>? imageUrls = null)
+        IReadOnlyList<string>? imageUrls = null, bool senderNameIsId = false)
     {
         var normalized = Normalize(text);
         if (normalized.Length == 0 || messageId.Length == 0) return;
@@ -35,7 +35,7 @@ public sealed class ProactiveObserveService
                 state.FirstBufferedAtUtc = _clock.GetUtcNow().UtcDateTime;
 
             state.Buffer.Add(new ObservedMessage(
-                senderName, normalized, messageId, _clock.GetUtcNow().UtcDateTime, imageUrls));
+                senderName, normalized, messageId, _clock.GetUtcNow().UtcDateTime, imageUrls, senderNameIsId));
 
             // 长期没人评估时窗口会一直涨，只保留最近的若干条，旧话题直接过期
             while (state.Buffer.Count > MaxBufferedMessages)

@@ -9,7 +9,16 @@ public static class OpenAiResponsesSearch
     public const string Endpoint = "openai_responses";
     public const string Shape = "responses_web_search";
 
-    public static string Url(string apiBaseUrl) => $"{apiBaseUrl.TrimEnd('/')}/responses";
+    private static bool IsDeepSeek(string apiBaseUrl) =>
+        Uri.TryCreate(apiBaseUrl, UriKind.Absolute, out var uri) && uri.Host == "api.deepseek.com";
+
+    public static string Url(string apiBaseUrl)
+    {
+        var root = apiBaseUrl.TrimEnd('/');
+        if (IsDeepSeek(root) && root.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+            root = root[..^3];
+        return $"{root}/responses";
+    }
 
     public static Dictionary<string, object> Build(AiChatRequest request, AiConfig config, bool requireSearch)
     {
@@ -39,11 +48,14 @@ public static class OpenAiResponsesSearch
             ["model"] = config.ModelName,
             ["input"] = input,
             ["max_output_tokens"] = config.MaxTokens,
-            ["store"] = false,
             ["tools"] = new[] { new { type = "web_search" } },
-            ["tool_choice"] = requireSearch ? "required" : "auto",
-            ["include"] = new[] { "web_search_call.action.sources" }
+            ["tool_choice"] = requireSearch ? "required" : "auto"
         };
+        if (!IsDeepSeek(config.ApiBaseUrl))
+        {
+            body["store"] = false;
+            body["include"] = new[] { "web_search_call.action.sources" };
+        }
         if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
             body["instructions"] = request.SystemPrompt;
         if (request.ResponseFormat is { } format)
@@ -74,7 +86,8 @@ public static class OpenAiResponsesSearch
 
         var citations = TextParts(root).SelectMany(part => Items(Property(part, "annotations")))
             .Where(annotation => StringProperty(annotation, "type") == "url_citation");
-        var sources = calls.SelectMany(call => Items(Property(Property(call, "action"), "sources")))
+        var sources = calls.SelectMany(call => Items(Property(Property(call, "action"), "sources"))
+                .Concat(Items(Property(call, "sources"))))
             .Where(source => StringProperty(source, "type") == "url");
         return citations.Concat(sources).Select(item => SearchReplyMarkdown.PublicUrl(StringProperty(item, "url")))
             .OfType<string>().Distinct(StringComparer.Ordinal).Take(3).ToArray();

@@ -32,14 +32,25 @@ public static class WebSearchProbe
         new("google_search_tool", "OpenAI 兼容：tools 声明 function google_search", "openai"),
         new("web_search_options", "OpenAI 兼容：顶层 web_search_options（搜索模型）", "openai"),
         new("builtin_web_search", "OpenAI 兼容：tools 内联 google_search（Gemini 兼容层直传）", "openai"),
-        new(OpenAiResponsesSearch.Shape, "OpenAI Responses /responses + web_search", OpenAiResponsesSearch.Endpoint),
+        new(AiProviderPreset.DeepSeekSearch, "DeepSeek 原生联网搜索（deepseek_web_search）", "openai"),
+        new(OpenAiResponsesSearch.Shape, "Responses /responses + web_search（OpenAI、DeepSeek V4 Pro）", OpenAiResponsesSearch.Endpoint),
         new("gemini_native", "Gemini 原生 :generateContent + tools:[{google_search}]（declarative tool）", "gemini")
     ];
 
     public static string ConnectionProtocol(string endpoint) =>
         endpoint == OpenAiResponsesSearch.Endpoint ? "openai" : endpoint;
 
-    /// <summary>直连 OpenAI 走官方形状。兼容网关按已选策略和服务商提示排序，仍以响应证据为准。</summary>
+    private static string DeepSeekShape(string model) =>
+        model[(model.LastIndexOf('/') + 1)..].Equals("deepseek-v4-pro", StringComparison.OrdinalIgnoreCase)
+            ? OpenAiResponsesSearch.Shape : AiProviderPreset.DeepSeekSearch;
+
+    public static string InferShape(string apiBaseUrl, string model)
+    {
+        var shape = AiProviderPreset.InferWebSearchMode(apiBaseUrl);
+        return shape == AiProviderPreset.DeepSeekSearch ? DeepSeekShape(model) : shape;
+    }
+
+    /// <summary>直连官方服务走对应形状。兼容网关按已选策略和服务商提示排序，仍以响应证据为准。</summary>
     public static WebSearchProbeCase[] OrderedCases(
         string apiBaseUrl, string protocol, string templateId, string preferredShape, string model = "")
     {
@@ -50,6 +61,8 @@ public static class WebSearchProbe
         {
             if (uri.Host == "api.openai.com")
                 return Cases.Where(c => c.Shape == (chatSearchModel ? "web_search_options" : OpenAiResponsesSearch.Shape)).ToArray();
+            if (uri.Host == "api.deepseek.com")
+                return Cases.Where(c => c.Shape == DeepSeekShape(bareModel)).ToArray();
             if (protocol.Length == 0 && uri.Host == "generativelanguage.googleapis.com")
                 protocol = "gemini";
         }
@@ -58,6 +71,8 @@ public static class WebSearchProbe
         {
             "qwen" => "enable_search",
             "zhipu" => "web_search_tool",
+            "deepseek" => DeepSeekShape(bareModel),
+            _ when bareModel.StartsWith("deepseek-", StringComparison.OrdinalIgnoreCase) => DeepSeekShape(bareModel),
             _ when chatSearchModel => "web_search_options",
             _ when templateId == "openai" || bareModel.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase) =>
                 OpenAiResponsesSearch.Shape,
@@ -79,6 +94,9 @@ public static class WebSearchProbe
         {
             case "enable_search":
                 body["enable_search"] = true;
+                break;
+            case AiProviderPreset.DeepSeekSearch:
+                body["tools"] = new[] { new { type = AiProviderPreset.DeepSeekSearch } };
                 break;
             case "web_search_tool":
                 body["tools"] = new List<object> { new Dictionary<string, object> { ["type"] = "web_search", ["web_search"] = new Dictionary<string, object> { ["enable"] = true, ["search_result"] = true } } };
@@ -217,7 +235,7 @@ public static class WebSearchProbe
             404 when endpoint == "gemini" =>
                 new WebSearchProbeVerdict("no_native_endpoint", Note: "该地址和模型未找到 Gemini 原生接口（HTTP 404）"),
             404 or 405 when endpoint == OpenAiResponsesSearch.Endpoint =>
-                new WebSearchProbeVerdict("no_native_endpoint", Note: $"该地址或模型无法调用 OpenAI /responses（HTTP {response.Status}）"),
+                new WebSearchProbeVerdict("no_native_endpoint", Note: $"该地址或模型无法调用 /responses（HTTP {response.Status}）"),
             >= 500 => new WebSearchProbeVerdict("upstream_error", Note: $"上游服务错误（HTTP {response.Status}）"),
             >= 400 => new WebSearchProbeVerdict("rejected", Note: $"上游拒绝该请求（HTTP {response.Status}）"),
             < 200 or >= 300 =>
@@ -305,7 +323,29 @@ public static class WebSearchProbe
 
         if (HasWebCitation(message) || ArrayHas(Property(message, "content"), HasWebCitation))
             return "annotations";
+        if (DeepSeekSources(message).Any())
+            return "server_tool_calls";
 
+        return null;
+    }
+
+    // Chat Completions 按思考步骤分组。只采信服务端已完成的搜索，不读取请求参数或思考正文。
+    private static IEnumerable<(string Url, string? Image)> DeepSeekSources(JsonElement message) =>
+        from step in Items(Property(message, "server_tool_calls"))
+        from call in Items(Property(step, "calls"))
+        where StringProperty(call, "type") == AiProviderPreset.DeepSeekSearch
+            && StringProperty(call, "status") == "completed"
+        from source in Items(Property(call, "sources"))
+        let url = WebSearch.SearchReplyMarkdown.PublicUrl(StringProperty(source, "url"))
+        where url is not null
+        select (url, StringProperty(source, "image_url"));
+
+    public static WebSearch.WebSearchImage? ReadDeepSeekImage(JsonElement root)
+    {
+        var message = Property(FirstItem(Property(root, "choices")), "message");
+        foreach (var source in DeepSeekSources(message).Take(16))
+            if (WebSearch.SearchReplyMarkdown.PublicUrl(source.Image, httpsOnly: true) is { } url)
+                return new(url, source.Url);
         return null;
     }
 
@@ -342,6 +382,8 @@ public static class WebSearchProbe
             AddUrls(Property(part, "annotations"), item => StringProperty(item, "type") == "url_citation"
                 ? StringProperty(Property(item, "url_citation"), "url") ?? StringProperty(item, "url")
                 : null);
+        foreach (var source in DeepSeekSources(message).Take(16))
+            urls.Add(source.Url);
         return urls.Take(3).ToArray();
     }
 

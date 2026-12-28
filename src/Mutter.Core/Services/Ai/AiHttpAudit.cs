@@ -14,16 +14,7 @@ public static class AiHttpAudit
         TimeProvider? clock = null, string? purpose = null, string? stage = null, Func<string, CancellationToken, Task>? onText = null)
     {
         var operation = AiCallScope.Current;
-        var metadata = operation?.Metadata ?? new();
-        var time = clock ?? TimeProvider.System;
-        var call = new AiCallRecord
-        {
-            OperationId = operation?.OperationId ?? Guid.NewGuid().ToString("N"),
-            TriggerMessageId = metadata.TriggerMessageId, GroupId = metadata.GroupId,
-            RequesterId = metadata.RequesterId, RequesterName = metadata.RequesterName,
-            Purpose = purpose ?? operation?.Purpose ?? "chat", Stage = stage ?? operation?.Stage ?? "generate",
-            Model = model, Transport = transport, StartedAt = time.GetUtcNow().UtcDateTime
-        };
+        var call = CreateRecord(model, transport, clock, purpose, stage);
         RuntimeActivity.Current?.Mark(call.Stage, model);
         var started = Stopwatch.GetTimestamp();
         HttpResponseMessage? response = null;
@@ -82,14 +73,37 @@ public static class AiHttpAudit
         }
         finally
         {
-            call.CompletedAt = time.GetUtcNow().UtcDateTime;
-            call.ElapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            if (callStore is not null)
-            {
-                using var receipt = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                try { await callStore.SaveAsync(call, receipt.Token); }
-                catch (Exception ex) { logger.LogError(ex, "AI usage receipt failed operation={Operation}", call.OperationId); }
-            }
+            await SaveRecordAsync(call, started, callStore, logger, clock);
+        }
+    }
+
+    internal static AiCallRecord CreateRecord(string model, string transport, TimeProvider? clock,
+        string? purpose, string? stage)
+    {
+        var operation = AiCallScope.Current;
+        var metadata = operation?.Metadata ?? new();
+        var time = clock ?? TimeProvider.System;
+        return new AiCallRecord
+        {
+            OperationId = operation?.OperationId ?? Guid.NewGuid().ToString("N"),
+            TriggerMessageId = metadata.TriggerMessageId, GroupId = metadata.GroupId,
+            RequesterId = metadata.RequesterId, RequesterName = metadata.RequesterName,
+            Purpose = purpose ?? operation?.Purpose ?? "chat", Stage = stage ?? operation?.Stage ?? "generate",
+            Model = model, Transport = transport, StartedAt = time.GetUtcNow().UtcDateTime
+        };
+    }
+
+    internal static async Task SaveRecordAsync(AiCallRecord call, long started, IAiCallStore? callStore,
+        ILogger logger, TimeProvider? clock)
+    {
+        var time = clock ?? TimeProvider.System;
+        call.CompletedAt = time.GetUtcNow().UtcDateTime;
+        call.ElapsedMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        if (callStore is not null)
+        {
+            using var receipt = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await callStore.SaveAsync(call, receipt.Token); }
+            catch (Exception ex) { logger.LogError(ex, "AI usage receipt failed operation={Operation}", call.OperationId); }
         }
     }
 

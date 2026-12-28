@@ -21,6 +21,8 @@ public sealed class ProactiveOverrides
     public bool? AllowActiveChannel { get; set; }
     public int? ActivePerGroupPerMinute { get; set; }
     public int? ActivePerGroupPerDay { get; set; }
+    public string? DecisionPath { get; set; }
+    public double? DecisionThreshold { get; set; }
 
     /// <summary>
     /// 未知识别键（未来新增的分群参数）原样保留，避免旧前端/旧后端保存时把新字段抹掉。
@@ -35,7 +37,8 @@ public sealed class ProactiveOverrides
     private static readonly HashSet<string> GlobalOnlyKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "enabled", "maxGlobalPerDay", "activePerAccountPerMinute", "updatedAt",
-        "ceilingGroupPerMinute", "ceilingGroupPerDay", "ceilingAccountPerMinute", "ceilingAttachedImages"
+        "ceilingGroupPerMinute", "ceilingGroupPerDay", "ceilingAccountPerMinute", "ceilingAttachedImages",
+        "decisionModel", "decisionModelStatus"
     };
 
     public bool HasValues() => WindowSeconds.HasValue || WindowMaxMessages.HasValue || CooldownMinutes.HasValue
@@ -43,6 +46,7 @@ public sealed class ProactiveOverrides
         || MaxAttachedImages.HasValue || HistoryMaxMessages.HasValue || EvalMaxTokens.HasValue
         || WebSearchEnabled.HasValue || MemoryInjectionEnabled.HasValue || AllowActiveChannel.HasValue
         || ActivePerGroupPerMinute.HasValue || ActivePerGroupPerDay.HasValue
+        || DecisionPath is not null || DecisionThreshold.HasValue
         || Extra is { Count: > 0 };
 
     public bool HasCompleteQuietHours() => QuietStartHour.HasValue == QuietEndHour.HasValue;
@@ -68,6 +72,12 @@ public sealed class ProactiveOverrides
         EvalMaxTokens = Clamp(EvalMaxTokens, 64, 8192);
         ActivePerGroupPerMinute = Clamp(ActivePerGroupPerMinute, 1, ProactiveChatConfig.CeilingGroupPerMinute);
         ActivePerGroupPerDay = Clamp(ActivePerGroupPerDay, 1, ProactiveChatConfig.CeilingGroupPerDay);
+        DecisionPath = DecisionModelConfig.IsValidPath(DecisionPath)
+            ? DecisionModelConfig.NormalizePath(DecisionPath)
+            : null;
+        DecisionThreshold = DecisionThreshold.HasValue && double.IsFinite(DecisionThreshold.Value)
+            ? DecisionModelConfig.NormalizeThreshold(DecisionThreshold.Value)
+            : null;
         return this;
     }
 
@@ -92,6 +102,8 @@ public sealed class ProactiveOverrides
         value.AllowActiveChannel = AllowActiveChannel ?? value.AllowActiveChannel;
         value.ActivePerGroupPerMinute = ActivePerGroupPerMinute ?? value.ActivePerGroupPerMinute;
         value.ActivePerGroupPerDay = ActivePerGroupPerDay ?? value.ActivePerGroupPerDay;
+        value.DecisionPath = DecisionPath ?? value.DecisionPath;
+        value.DecisionThreshold = DecisionThreshold ?? value.DecisionThreshold;
         // Extra 是未知识别键，ApplyTo 无法解释，原样保留在覆盖对象里等待 Encode 回写。
     }
 
