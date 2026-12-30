@@ -73,8 +73,21 @@ public class ProactiveController : ControllerBase
     {
         var id = NormalizeGroupId(groupId);
         if (id is null) return BadRequest(new { error = "缺少群 ID" });
-        var memory = await _memoryRepo.GetAsync(id, ct);
-        return Ok(memory ?? EmptyMemory(id));
+        var memory = await _memoryRepo.GetAsync(id, ct) ?? EmptyMemory(id);
+        var learning = await _db.GroupMemoryLearningStates.AsNoTracking().AnyAsync(s => s.GroupId == id && s.Enabled, ct);
+        var chat = await _db.AiConfigs.AsNoTracking().Select(c => (bool?)c.GroupMemoryInjectionEnabled).FirstOrDefaultAsync(ct) ?? true;
+        var proactive = await _configRepo.GetProactiveConfigAsync(ct);
+        var group = await _configRepo.GetGroupConfigAsync(id, ct);
+        return Ok(new
+        {
+            memory.GroupId, memory.Summary, memory.UpdatedAt, memory.Version,
+            Usage = new
+            {
+                Learning = learning, Chat = chat, ProactiveEnabled = proactive.Enabled,
+                Proactive = proactive.WithOverrides(group?.ProactiveOverrides).MemoryInjectionEnabled,
+                ProactiveOverridden = group?.ProactiveOverrides?.MemoryInjectionEnabled.HasValue == true
+            }
+        });
     }
 
     [HttpPut("groups/{groupId}/memory")]

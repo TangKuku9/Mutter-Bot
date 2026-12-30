@@ -20,6 +20,22 @@ public sealed class ReplyDispatcher(
         peer != null && api is IQqPrivateTransport transport
             ? new(api, transport, store, sequences, clock, logger, peer, source, bot, operation) : null;
 
+    // 与择机聊天共用群开关、静默时段和真实主动通道限额，不消耗接话额度。
+    public async Task<string?> ScheduledBlockAsync(string groupId, CancellationToken ct)
+    {
+        using var scope = scopes.CreateScope();
+        var configs = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
+        var group = await configs.GetGroupConfigAsync(groupId, ct);
+        if (group?.IsEnabled != true) return "群未启用";
+        var limits = (await configs.GetProactiveConfigAsync(ct)).WithOverrides(group.ProactiveOverrides);
+        if (!limits.AllowActiveChannel) return "已关闭主动通道";
+        if (limits.IsQuietNow(clock.GetUtcNow().UtcDateTime)) return "当前处于静默时段";
+        var quota = await active.GetGroupQuotaStatusAsync(groupId, ct);
+        if (quota.Rejected) return "群已拒收主动消息";
+        if (quota.UsedToday >= quota.Quota || quota.SentLastMinute >= quota.MinuteQuota) return "群主动发送次数已达上限";
+        return null;
+    }
+
     public async Task<DeliveryResult> SendAsync(OutgoingReply reply, bool allowActive, CancellationToken ct = default,
         SearchReplyMarkdown? searchMarkdown = null, GroupStickerSelection? stickerSelection = null,
         string? markdownText = null)
@@ -29,7 +45,14 @@ public sealed class ReplyDispatcher(
         reply.AiOperationId ??= AiCallScope.Current?.OperationId ?? RuntimeActivity.Current?.Id;
         RuntimeActivity.Current?.Mark("delivery_policy");
         ProactiveChatConfig? limits = null;
-        if (reply.IsProactive)
+        if (reply.ScheduledRunId is not null)
+        {
+            if (reply.GroupId is null || reply.ReplyToMessageId != null || reply.IsProactive || !allowActive)
+                return new DeliveryResult(DeliveryStates.Skipped, Detail: "无有效的定时投递通道");
+            if (await ScheduledBlockAsync(reply.GroupId, ct) is { } reason)
+                return new DeliveryResult(DeliveryStates.Skipped, Detail: reason);
+        }
+        else if (reply.IsProactive)
         {
             using var scope = scopes.CreateScope();
             var configs = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
@@ -178,12 +201,14 @@ public sealed class ReplyDispatcher(
                     PlainText = reply.Content, MarkdownText = searchMarkdown.Text + "\n\n" + image,
                     MarkdownWithoutImage = searchMarkdown.Text, ForceVerifyImageResource = true
                 }
-                : reply.GroupId is not null ? TryCreateMarkdown(reply, null, null, markdownText) : null;
+                : reply.ScheduledRunId is null && reply.GroupId is not null ? TryCreateMarkdown(reply, null, null, markdownText) : null;
             var activeResult = reply.GroupId is not null
                 ? activeMarkdown is not null
                     ? await active.SendGroupActiveRichAsync(reply.GroupId, activeMarkdown, ct)
                     : await active.SendGroupActiveAsync(reply.GroupId, reply.Content, ct)
                 : await active.SendPrivateActiveAsync(reply.PeerUserId!, reply.Content, ct);
+            if (reply.ScheduledRunId is not null && activeResult.Success && string.IsNullOrEmpty(activeResult.MessageId))
+                return new DeliveryResult(DeliveryStates.Unknown, Detail: "缺少平台回执");
             return activeResult.Success
                 ? new DeliveryResult(DeliveryStates.Sent, activeResult.MessageId, "active",
                     HasImage: activeResult.HasImage, ImageMaterialRejected: activeResult.ImageMaterialRejected,

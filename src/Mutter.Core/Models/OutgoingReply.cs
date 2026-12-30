@@ -27,6 +27,7 @@ public sealed class OutgoingReply
     [NotMapped] public bool Interaction { get; set; }
     [NotMapped] public bool MentionAll { get; set; }
     public bool IsProactive { get; set; }
+    public string? ScheduledRunId { get; set; }
     public string? Model { get; set; }
     public string? AiOperationId { get; set; }
     public int PromptTokens { get; set; }

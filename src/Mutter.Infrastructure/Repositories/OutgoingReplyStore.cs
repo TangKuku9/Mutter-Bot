@@ -23,6 +23,13 @@ public sealed class OutgoingReplyStore(IServiceScopeFactory scopes, TimeProvider
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             if (await db.OutgoingReplies.AnyAsync(r => r.Id == reply.Id, ct))
                 return ProactiveOutcomes.SkippedDuplicate;
+            // 任务在生成期间可能已被停用、删除或改发其他群。预留投递时在同一事务内检查版本。
+            if (reply.ScheduledRunId is { } runId && !await (
+                from r in db.ScheduledRuns join t in db.ScheduledTasks on r.TaskId equals t.Id
+                join g in db.KnownGroups on r.GroupId equals g.GroupOpenId
+                join config in db.GroupConfigs on r.GroupId equals config.GroupId
+                where config.IsEnabled && r.Id == runId && r.GroupId == reply.GroupId && r.State == "sending" && r.Revision == t.Revision
+                select r.Id).AnyAsync(ct)) return "任务已变更或取消";
             // 同一条用户消息只预留一次直接回复。主动发言可借用该被动槽位，由自身配额约束。
             if (!reply.IsProactive && reply.ReplyToMessageId is { Length: > 0 } sourceId
                 && await db.OutgoingReplies.AnyAsync(r => !r.IsProactive && r.GroupId == reply.GroupId
@@ -100,7 +107,7 @@ public sealed class OutgoingReplyStore(IServiceScopeFactory scopes, TimeProvider
                     MessageId = reply.Id, QqMessageIndex = result.ReferenceIndex, ChatType = reply.GroupId is null ? 1 : 0,
                     GroupId = reply.GroupId, PeerUserId = reply.PeerUserId,
                     UserId = reply.BotId, UserName = "Bot", PlainText = reply.Content, HasImage = result.HasImage,
-                    IsBotMessage = true, IsCommand = reply.IsCommand, IsProactive = reply.IsProactive, AiModelUsed = reply.Model,
+                    IsBotMessage = true, IsCommand = reply.IsCommand, ScheduledRunId = reply.ScheduledRunId, IsProactive = reply.IsProactive, AiModelUsed = reply.Model,
                     AiOperationId = reply.AiOperationId,
                     PromptTokens = reply.Model is null ? null : reply.PromptTokens,
                     CompletionTokens = reply.Model is null ? null : reply.CompletionTokens,

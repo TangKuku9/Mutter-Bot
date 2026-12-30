@@ -143,6 +143,9 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         // 删除模型前检查当前配置与预设，避免产生悬空引用。
         var modelIds = AiConnectionStore.Models(connection!).Select(m => m.Id).ToHashSet();
+        if ((await db.ScheduledTasks.AsNoTracking().ToListAsync(ct)).Select(t => t.Options)
+            .Any(c => c.ProviderConnectionId == id && !modelIds.Contains(c.ModelName)))
+            return Conflict(new { error = "模型仍被定时任务引用，请先切换任务模型" });
         var memoryConfigs = (await db.GroupMemoryLearningStates.AsNoTracking().Select(s => s.ConfigJson).ToListAsync(ct))
             .Select(AutomaticMemoryConfig.Decode).Where(c => c.ProviderConnectionId == id);
         if (memoryConfigs.Any(c => previousModelIds.Contains(c.ModelName) && !modelIds.Contains(c.ModelName)))
@@ -236,6 +239,8 @@ public sealed class AiConnectionsController(AppDbContext db, IHttpClientFactory 
             return Conflict(new { error = "该连接仍被群记忆引用，请先修改对应群的总结连接" });
         if ((await db.AiPresets.Select(p => p.ConfigJson).ToListAsync(ct)).Any(p => ReadConnectionId(p) == id || ReadId(p, "fallbackConnectionId") == id))
             return Conflict(new { error = "该连接仍被预设引用，请先修改或删除对应预设" });
+        if ((await db.ScheduledTasks.AsNoTracking().ToListAsync(ct)).Any(t => t.Options.ProviderConnectionId == id))
+            return Conflict(new { error = "连接仍被定时任务引用，请先切换任务模型" });
         db.AiProviderConnections.Remove(connection);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);

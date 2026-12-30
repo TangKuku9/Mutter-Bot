@@ -53,6 +53,7 @@ public class ChatController : ControllerBase
             HasAtBot = m.HasAtBot,
             IsBotMessage = m.IsBotMessage,
             IsProactive = m.IsProactive,
+            ScheduledRunId = m.ScheduledRunId,
             CreatedAt = m.CreatedAt
         }).ToList();
 

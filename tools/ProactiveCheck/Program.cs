@@ -36,6 +36,7 @@ using Mutter.Web.Services;
 //   dotnet run --project tools/ProactiveCheck -- --memory-production-sim
 //   dotnet run --project tools/ProactiveCheck -- --memory-production-sim --scenarios-only
 // --logic-only 跑第 1~3 段及合成临时库运行时回归，供 CI 使用（第 4~6 段需要源库副本）。
+if (args.Contains("--scheduled-only")) { await RuntimeChecks.ScheduledTasksAsync(); Console.WriteLine("PASS  scheduled tasks"); return 0; }
 if (args.Contains("--qq-only")) return await RuntimeChecks.RunAsync(qqOnly: true) ? 0 : 1;
 var logicOnly = args.Contains("--logic-only");
 if (args.Contains("--connections-only")) return await AiConnectionChecks.RunAsync() ? 0 : 1;

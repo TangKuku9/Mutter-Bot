@@ -81,6 +81,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<GroupStickerReplies>();
 
         services.AddHostedService(sp => sp.GetRequiredService<ConversationWorkQueue>());
+        services.AddScoped<ScheduledTaskRunner>();
+        services.AddHostedService<ScheduledTaskScheduler>();
         services.AddSingleton<ProactiveWorkflow>();
         // 择机主动发言评估循环（全局开关关闭时只做空转，不调 AI）
         services.AddHostedService<ProactiveChatHostedService>();

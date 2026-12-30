@@ -38,6 +38,7 @@ internal static partial class RuntimeChecks
         var ok = true;
         foreach (var (name, run) in new (string, Func<Task>)[]
         {
+            ("通用定时任务、旧库升级、发送防重与独立上下文", ScheduledTasksAsync),
             ("会话顺序、跨会话并行、有界接纳与排空", QueueOrderAsync),
             ("主动任务优先级、过期与停机取消", QueueLifecycleAsync),
             ("上游健康降级、滞回与恢复", UpstreamHealthAsync),
@@ -1209,13 +1210,13 @@ internal static partial class RuntimeChecks
                 {
                     var script = db.Database.GenerateCreateScript();
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "CREATE TABLE \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|AiUsageArchives|GroupMemoryItems|GroupMemoryLearningStates|GroupMarkdownSettings|QqReplySettings|QqGroups|QqFeedbacks|QqProfiles|PrivateConversationBoundaries)\" \\([\\s\\S]*?\\);", "");
+                        "CREATE TABLE \"(?:ScheduledTasks|ScheduledRuns|OutgoingReplies|ActiveMessageAttempts|AiCallRecords|AiUsageArchives|GroupMemoryItems|GroupMemoryLearningStates|GroupMarkdownSettings|QqReplySettings|QqGroups|QqFeedbacks|QqProfiles|PrivateConversationBoundaries)\" \\([\\s\\S]*?\\);", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "CREATE INDEX [^;]*ON \"(?:OutgoingReplies|ActiveMessageAttempts|AiCallRecords|GroupMemoryItems|GroupMemoryLearningStates)\"[^;]*;", "");
+                        "CREATE (?:UNIQUE )?INDEX [^;]*ON \"(?:ScheduledTasks|ScheduledRuns|OutgoingReplies|ActiveMessageAttempts|AiCallRecords|GroupMemoryItems|GroupMemoryLearningStates)\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
                         "CREATE INDEX \"IX_ChatMessages_GroupId_QqMessageIndex\"[^;]*;", "");
                     script = System.Text.RegularExpressions.Regex.Replace(script,
-                        "^.*\"(?:ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson|IsCommand|DecisionPath|DecisionThreshold|DecisionModelJson|DecisionSource|DecisionModel|DecisionProbability|DecisionPromptTokens|DecisionCompletionTokens|DecisionJson)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
+                        "^.*\"(?:EditRevision|ScheduledRunId|ContextWindowTokens|MaxInputTokens|GroupMemoryInjectionEnabled|AiOperationId|AutoNameStickers|QqMessageIndex|QuotedContextJson|IsCommand|DecisionPath|DecisionThreshold|DecisionModelJson|DecisionSource|DecisionModel|DecisionProbability|DecisionPromptTokens|DecisionCompletionTokens|DecisionJson)\" [^\\r\\n]*\\r?\\n", "", System.Text.RegularExpressions.RegexOptions.Multiline);
                     // 删掉表末尾列后，前一行残留的逗号要一并清理，否则建表脚本语法错误。
                     // 不能动 CONSTRAINT 前的逗号：那是列与表约束之间的合法分隔符。
                     script = System.Text.RegularExpressions.Regex.Replace(script, @",(\s*\)\s*;)", "$1");

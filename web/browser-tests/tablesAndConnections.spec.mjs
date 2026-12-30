@@ -183,12 +183,23 @@ async function setupGroups(page, { width = 1366, extraGroups = [] } = {}) {
     }, ...extraGroups] })
     if (path === '/api/groups/quotas') return route.fulfill({ json: [] })
     if (path === '/api/config/characters') return route.fulfill({ json: [] })
-    if (path === '/api/proactive/groups/group-1/memory') return route.fulfill({ json: { summary: '合成群记忆摘要。', updatedAt: '2026-11-12T10:00:00Z' } })
+    if (path === '/api/proactive/groups/group-1/memory') return route.fulfill({ json: { summary: '合成群记忆摘要。', usage: { learning: true, chat: false, proactiveEnabled: true, proactive: true, proactiveOverridden: true }, updatedAt: '2026-11-12T10:00:00Z' } })
     return route.fulfill({ status: 404, json: { error: `未处理的合成请求 ${path}` } })
   })
   await page.goto('/#/groups')
   await expect(page.getByText('东楼测试群', { exact: true })).toBeVisible()
 }
+
+test('群详情区分自动学习、普通回复与择机记忆，保留群筛选', async ({ page }) => {
+  await setupGroups(page, { width: 390 })
+  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  const status = page.locator('.memory-use')
+  await expect(status).toContainText('已开启')
+  await expect(status).toContainText('全局 AI 设置已关闭')
+  await expect(status).toContainText('可使用 · 本群择机参数')
+  await expect(status.getByRole('link')).toHaveAttribute('href', /group-memory\?group=group-1$/)
+  await expect(page.locator('.group-links').getByText('定时任务')).toHaveAttribute('href', /scheduled-tasks\?group=group-1$/)
+})
 
 test('群管理可查看 QQ Markdown 状态并保存选定群', async ({ page }) => {
   await setupGroups(page, { width: 390 })

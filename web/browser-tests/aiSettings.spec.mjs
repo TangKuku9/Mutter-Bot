@@ -1,6 +1,19 @@
 import { test, expect } from '@playwright/test'
 import { normalizeAiSettings } from '../src/aiSettings.js'
 
+test('AI 设置跨分区共用草稿并一次保存', async ({ page }) => {
+  const state = await setup(page)
+  await page.getByText('人设与上下文', { exact: true }).click()
+  const temperature = page.getByLabel('回复随机度', { exact: true })
+  await temperature.fill('0.2')
+  await page.getByText('联网检索', { exact: true }).click()
+  await expect(temperature).toBeHidden()
+  await expect(page.locator('.ai-search-card')).toBeVisible()
+  await page.getByRole('button', { name: '保存配置', exact: true }).click()
+  await expect(page.locator('.ai-save-status')).toHaveText('当前设置已保存')
+  expect(state.writes[0].body.temperature).toBe(0.2)
+})
+
 async function setup(page, { failLoad = false, initialTemperature = 0.7, emptyConnections = false, webSearchShape = '' } = {}) {
   const state = {
     config: normalizeAiSettings({
