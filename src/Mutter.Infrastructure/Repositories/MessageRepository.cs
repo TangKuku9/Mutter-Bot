@@ -42,7 +42,7 @@ public class MessageRepository : IMessageRepository
     public async Task<List<ChatMessage>> GetGroupHistoryAsync(string groupId, int limit = 20, CancellationToken ct = default)
     {
         var history = await GroupHistoryAtTurnAsync(groupId, ct);
-        return await history
+        return await history.Where(m => m.ScheduledRunId == null)
             .OrderByDescending(m => m.CreatedAt)
             .ThenByDescending(m => m.Id)
             .Take(limit)
@@ -192,7 +192,8 @@ public class MessageRepository : IMessageRepository
         {
             "at" => query.Where(m => m.ChatType == 0 && !m.IsBotMessage && m.HasAtBot),
             "observe" => query.Where(m => m.ChatType == 0 && !m.IsBotMessage && !m.HasAtBot),
-            "bot" => query.Where(m => m.IsBotMessage && !m.IsProactive),
+            "bot" => query.Where(m => m.IsBotMessage && !m.IsProactive && m.ScheduledRunId == null),
+            "scheduled" => query.Where(m => m.ScheduledRunId != null),
             "proactive" => query.Where(m => m.IsBotMessage && m.IsProactive),
             _ => query
         };

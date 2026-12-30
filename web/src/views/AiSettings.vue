@@ -74,9 +74,15 @@
       </el-alert>
     </el-card>
 
+    <div class="ai-navigation">
+      <el-radio-group v-model="section" aria-label="配置分区">
+        <el-radio-button v-for="(label,key) in sections" :key="key" :value="key">{{ label }}</el-radio-button>
+      </el-radio-group>
+      <small>各分区共用一份草稿，保存时一起生效。网络出口独立保存。</small>
+    </div>
     <el-form :model="form" :disabled="formBusy" label-position="top" class="ai-settings-form">
-      <div class="ai-primary-grid">
-        <el-card shadow="never" class="ai-section" data-section="connection">
+      <div v-show="section !== 'search'" class="ai-primary-grid" :class="{ single:section !== 'all' }">
+        <el-card shadow="never" class="ai-section" v-show="section === 'all' || section === 'connection'" data-section="connection">
           <div class="ai-section-heading">
             <el-icon><Connection /></el-icon>
             <div>
@@ -102,222 +108,14 @@
             <el-alert v-if="connectionTestResult" :title="connectionTestResult" type="success" :closable="false" />
           </div>
         </el-card>
-        <el-card shadow="never" class="ai-section" data-section="personality">
-          <div class="ai-section-heading">
-            <el-icon><User /></el-icon>
-            <div>
-              <h3>回复风格</h3>
-              <p>决定怎么说，也决定说话的分寸。</p>
-            </div>
-            <el-button link type="primary" :disabled="formBusy" @click="manageDialog = true">管理人设</el-button>
-          </div>
-          <div class="ai-fields">
-            <AiSettingField
-              label="全局人设"
-              control-id="ai-personality"
-              help-key="personality"
-              hint="群管理中指定的人设优先于这里的全局人设。"
-              @help="openHelp"
-            >
-              <el-select id="ai-personality" v-model="form.personality" clearable placeholder="选择角色人设">
-                <el-option
-                  v-for="character in form.availableCharacters"
-                  :key="character.name"
-                  :label="character.displayName"
-                  :value="character.name"
-                >
-                  <div class="ai-option">
-                    <span>{{ character.displayName }}</span>
-                    <small>{{ character.isCustom ? '自定义' : '内置' }}</small>
-                  </div>
-                </el-option>
-              </el-select>
-            </AiSettingField>
-            <AiSettingField
-              label="回复随机度"
-              control-id="ai-temperature"
-              help-key="temperature"
-              hint="Temperature 越低越稳定，越高越灵活；部分推理模型使用服务商固定值。"
-              @help="openHelp"
-            >
-              <div class="ai-temperature">
-                <el-slider v-model="form.temperature" :min="0" :max="2" :step="0.1" aria-label="回复随机度滑块" />
-                <el-input-number
-                  :key="String(formBusy)"
-                  id="ai-temperature"
-                  v-model="form.temperature"
-                  :min="0"
-                  :max="2"
-                  :step="0.1"
-                  :precision="1"
-                  :controls="false"
-                />
-              </div>
-            </AiSettingField>
-            <AiSettingField label="系统提示词" control-id="ai-system-prompt" help-key="systemPrompt" @help="openHelp">
-              <el-input
-                id="ai-system-prompt"
-                v-model="form.systemPrompt"
-                type="textarea"
-                :autosize="{ minRows: 4, maxRows: 10 }"
-                placeholder="留空则使用内置默认提示词"
-              />
-              <template #hint>
-                <span>{{ form.systemPrompt ? '自定义提示词会替换全局默认提示词。' : '当前使用内置默认提示词。' }}</span>
-                <el-button link type="primary" :disabled="formBusy" @click="defaultPromptDialog = true">
-                  查看内置默认提示词
-                </el-button>
-              </template>
-            </AiSettingField>
-          </div>
-        </el-card>
+        <AiPersonality v-show="section === 'all' || section === 'chat'" v-model="form" :form-busy="formBusy"
+          @characters="manageDialog = true" @default-prompt="defaultPromptDialog = true" @help="openHelp" />
       </div>
 
-      <el-card shadow="never" class="ai-section ai-context-card" data-section="context">
-        <div class="ai-section-heading">
-          <el-icon><ChatDotRound /></el-icon>
-          <div>
-            <h3>上下文与记忆</h3>
-            <p>控制普通 @ 回复与私聊参考多少内容。</p>
-          </div>
-        </div>
-        <div class="ai-context-grid ai-fields">
-          <AiSettingField
-            label="回复输出上限"
-            control-id="ai-output-tokens"
-            help-key="maxTokens"
-            hint="每次回复的输出预算；择机判定使用自己的设置。"
-            @help="openHelp"
-          >
-            <el-input-number
-              :key="String(formBusy)"
-              id="ai-output-tokens"
-              v-model="form.maxTokens"
-              :min="64"
-              :max="32768"
-              :step="256"
-              :precision="0"
-              :controls="false"
-            />
-            <span class="ai-unit">Token</span>
-          </AiSettingField>
-          <AiSettingField
-            label="历史消息条数"
-            control-id="ai-history"
-            help-key="maxContextMessages"
-            hint="保留最近的历史消息帮助衔接对话。"
-            @help="openHelp"
-          >
-            <el-input-number
-              :key="String(formBusy)"
-              id="ai-history"
-              v-model="form.maxContextMessages"
-              :min="2"
-              :max="100"
-              :precision="0"
-              :controls="false"
-            />
-            <span class="ai-unit">条</span>
-          </AiSettingField>
-          <AiSettingField
-            label="附图张数"
-            control-id="ai-attached-images"
-            help-key="maxAttachedImages"
-            hint="0 表示不附图，实际附图需符合模型支持的格式。"
-            @help="openHelp"
-          >
-            <el-input-number
-              :key="String(formBusy)"
-              id="ai-attached-images"
-              v-model="form.maxAttachedImages"
-              :min="0"
-              :max="form.ceilingAttachedImages || 10"
-              :precision="0"
-              :controls="false"
-            />
-            <span class="ai-unit">张</span>
-          </AiSettingField>
-          <AiSettingField
-            label="群记忆用于回复"
-            control-id="ai-group-memory"
-            help-key="groupMemoryInjectionEnabled"
-            hint="参考群管理中维护的记忆；私聊不使用群记忆。"
-            @help="openHelp"
-          >
-            <el-switch id="ai-group-memory" v-model="form.groupMemoryInjectionEnabled" aria-label="群记忆用于回复" />
-            <span class="ai-unit">{{ form.groupMemoryInjectionEnabled ? '已开启' : '已关闭' }}</span>
-          </AiSettingField>
-        </div>
-        <el-collapse v-model="advancedOpen" class="ai-budget-collapse">
-          <el-collapse-item name="capacity">
-            <template #title>
-              <span>容量与输入预算</span>
-              <small>{{ formatTokens(budget.input) }} / {{ formatTokens(budget.context) }} Token</small>
-            </template>
-            <div class="ai-context-grid ai-fields">
-              <AiSettingField
-                label="模型上下文容量"
-                control-id="ai-context-capacity"
-                help-key="contextWindowTokens"
-                hint="按服务商公布的模型容量填写。"
-                @help="openHelp"
-              >
-                <el-input-number
-                  :key="String(formBusy)"
-                  id="ai-context-capacity"
-                  v-model="form.contextWindowTokens"
-                  :min="4096"
-                  :max="1048576"
-                  :step="4096"
-                  :precision="0"
-                  :controls="false"
-                />
-                <span class="ai-unit">Token</span>
-              </AiSettingField>
-              <AiSettingField
-                label="输入预算"
-                control-id="ai-input-tokens"
-                help-key="maxInputTokens"
-                hint="历史、当前消息、系统提示词和图片共用这段预算。"
-                @help="openHelp"
-              >
-                <el-input-number
-                  :key="String(formBusy)"
-                  id="ai-input-tokens"
-                  v-model="form.maxInputTokens"
-                  :min="512"
-                  :max="Math.max(512, budget.availableInput)"
-                  :step="512"
-                  :precision="0"
-                  :controls="false"
-                />
-                <span class="ai-unit">Token</span>
-              </AiSettingField>
-            </div>
-            <div class="ai-budget-summary">
-              <div>
-                <span>已分配容量</span>
-                <span>
-                  {{ formatTokens(budget.input + budget.output + budget.reserve) }} / {{ formatTokens(budget.context) }} Token
-                </span>
-              </div>
-              <el-progress
-                :percentage="budget.percent"
-                :status="budget.error ? 'exception' : undefined"
-                :stroke-width="6"
-                :show-text="false"
-                aria-label="已分配模型容量"
-              />
-              <p>
-                输入 {{ formatTokens(budget.input) }} · 输出 {{ formatTokens(budget.output) }} · 安全预留
-                {{ formatTokens(budget.reserve) }}
-              </p>
-            </div>
-          </el-collapse-item>
-        </el-collapse>
-      </el-card>
+      <AiContext v-show="section === 'all' || section === 'chat'" v-model="form" v-model:advanced-open="advancedOpen"
+        :form-busy="formBusy" :budget="budget" @help="openHelp" />
 
-      <el-card shadow="never" class="ai-section ai-search-card" data-section="search">
+      <el-card shadow="never" class="ai-section ai-search-card" v-show="section === 'all' || section === 'search'" data-section="search">
         <div class="ai-section-heading">
           <el-icon><Search /></el-icon>
           <div>
@@ -362,20 +160,7 @@
               用当前表单的地址与模型实测「模型内建搜索」；独立搜索服务优先，内建策略仅在关闭独立搜索或开启失败兜底时生效。
             </small>
           </div>
-          <div class="ai-network-outlet">
-            <el-alert v-if="network.loadFailed" type="warning" :closable="false" show-icon
-              title="网络出口设置读取失败，当前开关不代表真实状态。">
-              <el-button link type="primary" :loading="network.loading" @click="loadNetwork">重新读取</el-button>
-            </el-alert>
-            <div class="ai-search-master">
-              <span>允许使用系统代理</span>
-              <el-switch v-model="network.allowSystemProxy" aria-label="允许使用系统代理" :loading="network.loading" :disabled="network.loadFailed || network.loading" />
-            </div>
-            <small>
-              默认直连并在建连时校验目标地址；开启后 AI、搜索、图片与更新请求会走系统或环境代理，目标由代理解析，仅在你信任代理时开启。
-            </small>
-            <el-button size="small" :loading="network.saving" :disabled="network.loadFailed || network.loading" @click="saveNetwork">保存网络设置</el-button>
-          </div>
+          <NetworkSettings embedded />
           <template v-if="form.externalSearch.enabled">
             <div class="ai-search-fields ai-fields">
               <AiSettingField
@@ -907,8 +692,13 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Loading, CircleCheck, Collection, FolderAdd, ArrowRight, ArrowDown, Connection, User, ChatDotRound, Search, Refresh, Check } from '@element-plus/icons-vue'
+import { Loading, CircleCheck, Collection, FolderAdd, ArrowRight, ArrowDown, Connection, Search, Refresh, Check } from '@element-plus/icons-vue'
 import api from '../api'
+import AiPersonality from '../components/AiPersonality.vue'
+import AiContext from '../components/AiContext.vue'
+import NetworkSettings from './NetworkSettings.vue'
+const section = ref('all')
+const sections = { all: '全部设置', connection: '模型连接', chat: '人设与上下文', search: '联网检索' }
 import { tokenBudget, DEFAULT_INPUT_BUDGET } from '../tokenBudget'
 import { useUnsavedChanges } from '../useUnsavedChanges'
 import { useParamHelp } from '../paramHelp'
@@ -936,27 +726,6 @@ const loading = ref(false)
 const saving = ref(false)
 const loadError = ref(false), presetsError = ref(false), presetsLoading = ref(false)
 const advancedOpen = ref([]), searchAdvancedOpen = ref([])
-// 出站网络设置独立于 AI 配置保存：它是全局开关，切换后立即对后续请求生效。
-const network = ref({ allowSystemProxy: false, loading: true, saving: false, loadFailed: false })
-const loadNetwork = async () => {
-  network.value.loading = true
-  try {
-    const { data } = await api.get('/config/network', { skipErrorMessage: true })
-    network.value.allowSystemProxy = !!data?.allowSystemProxy
-    network.value.loadFailed = false
-  } catch { network.value.loadFailed = true }
-  finally { network.value.loading = false }
-}
-const saveNetwork = async () => {
-  if (network.value.loading || network.value.loadFailed || network.value.saving) return
-  network.value.saving = true
-  try {
-    await api.put('/config/network', { allowSystemProxy: network.value.allowSystemProxy })
-    ElMessage.success('网络出口设置已保存')
-  } catch { /* API 层提示错误 */ }
-  finally { network.value.saving = false }
-}
-
 // 配置预设：当前选中项、已保存列表与管理弹窗状态
 // selectedPresetId 只表示「选择待应用」；appliedPresetId 仅在应用成功后设置，
 // 取消确认不清空选择，方便直接重试。
@@ -992,7 +761,6 @@ const formError = computed(() =>
   || (esKeyMissing.value ? '当前搜索服务商需要 API Key，填写后才能保存。' : '')
   || (!selectedConnection.value ? '请选择服务商连接；还没有连接时，点击「添加服务商」。' : '')
   || (!selectedModel.value ? '请选择该服务商连接下的模型。' : ''))
-const formatTokens = value => Number.isFinite(value) ? value.toLocaleString('zh-CN') : '—'
 
 // 只取服务端可写字段；预设接口和 PUT /ai 共用同一份契约
 const configPayload = (config = form.value) => ({
@@ -1854,6 +1622,13 @@ const applyPresetById = async (id, fromManage = false) => {
   }
 
   const lines = [`应用预设「${p.name}」会覆盖当前表单并立即保存。`]
+  const changed = [
+    ['模型', form.value.modelName, p.modelName],
+    ['服务商', connectionLabel(form.value.providerConnectionId), connectionLabel(p.providerConnectionId)],
+    ['人设', form.value.personality, p.personality],
+    ['联网', form.value.webSearchEnabled ? '开' : '关', p.webSearchEnabled ? '开' : '关']
+  ].filter(([, from, to]) => from !== to)
+  for (const [key, from, to] of changed) lines.push(key + '　' + (from || '默认') + ' → ' + (to || '默认') + '。')
   if (isDirty.value) lines.push('当前表单有未保存修改，这些修改会丢失。')
   if (!p.providerConnectionId) {
     ElMessage.warning('该预设需要绑定服务商连接，请在预设库中编辑并选择连接与模型')
@@ -1877,7 +1652,7 @@ const applyPresetById = async (id, fromManage = false) => {
 
   applyingPreset.value = true
   try {
-    const { data } = await api.post(`/config/ai/presets/${id}/apply`)
+    const { data } = await api.post(`/config/ai/presets/${id}/apply`, null, { params: { editRevision: form.value.editRevision } })
     const converged = ingestConfig(data)
     if (converged == null) {
       // 配置已在服务端生效，但响应异常：置顶横幅提示重新读取
@@ -2053,7 +1828,8 @@ const save = async (successMessage = 'AI 配置已保存') => {
   const payload = configPayload()
   saving.value = true
   try {
-    await api.put('/config/ai', payload)
+    await api.put('/config/ai', { ...payload, editRevision: form.value.editRevision })
+    if (Number.isInteger(form.value.editRevision)) form.value.editRevision++
     // PUT 成功即服务端已接受本次提交：立刻以提交内容为新基线，
     // 之后回读失败也不能让表单永远显示「有修改未保存」。
     baseline.value = JSON.stringify(payload)
@@ -2077,12 +1853,16 @@ const save = async (successMessage = 'AI 配置已保存') => {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadPresets(), loadNetwork()])
+  await Promise.all([load(), loadPresets()])
 })
 </script>
 
 <style scoped>
 .ai-settings { min-width: 0; }
+.ai-navigation { display:flex; flex-wrap:wrap; gap:12px; margin-top:18px; align-items:center }
+.ai-navigation small { color:var(--panel-text-muted) }
+.ai-primary-grid.single { grid-template-columns:1fr }
+@media (max-width:550px) { .ai-navigation :deep(.el-radio-button__inner) { font-size:12px; padding:8px 5px } }
 .ai-heading, .ai-title, .ai-actions, .ai-preset-toolbar, .ai-preset-note, .ai-save-bar, .ai-save-status { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .ai-heading { justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 22px; }
 .ai-title h2 { margin: 0; color: var(--panel-text); font-size: 20px; font-weight: 600; }
@@ -2116,10 +1896,6 @@ onMounted(async () => {
 .ai-connection-address { margin: 0; overflow-wrap: anywhere; }
 .ai-context-grid, .ai-search-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
 .ai-unit { color: var(--panel-text-muted); font-size: 12px; }
-.ai-temperature { display: flex; align-items: center; gap: 20px; width: 100%; }
-.ai-temperature :deep(.el-slider) { flex: 1; min-width: 0; margin: 0 8px; }
-.ai-temperature :deep(.el-input-number) { width: 80px; flex: none; }
-.ai-temperature :deep(.el-input-number .el-input__inner) { text-align: center; }
 .ai-budget-collapse { border: 0; border-top: 1px solid var(--panel-border-soft); margin-top: 24px; }
 .ai-budget-collapse :deep(.el-collapse-item__header) { height: auto; min-height: 56px; border: 0; gap: 10px; background: transparent; font-size: 14px; font-weight: 400; line-height: 1.6; }
 .ai-budget-collapse :deep(.el-collapse-item__title) { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; flex: 1; min-width: 0; padding: 10px 0; }
@@ -2140,8 +1916,7 @@ onMounted(async () => {
 .ai-search-test small { font-size: 12px; line-height: 1.7; }
 .ai-search-content > .ai-budget-collapse { margin-top: 0; }
 .ai-search-probe { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding: 12px 16px; border: 1px dashed var(--panel-border-soft); border-radius: 10px; }
-.ai-network-outlet { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; padding: 12px 16px; border: 1px dashed var(--panel-border-soft); border-radius: 10px; }
-.ai-network-outlet small { flex: 1; min-width: 240px; color: var(--panel-text-muted); font-size: 12px; line-height: 1.7; }
+
 .ai-search-probe small { flex: 1; min-width: 240px; color: var(--panel-text-muted); font-size: 12px; line-height: 1.7; }
 .ai-builtin-search { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 16px 18px; border: 1px solid var(--panel-border-soft); border-radius: 10px; background: var(--panel-raised); }
 .ai-builtin-search h4 { margin: 0; font-size: 14px; font-weight: 500; color: var(--panel-text); }

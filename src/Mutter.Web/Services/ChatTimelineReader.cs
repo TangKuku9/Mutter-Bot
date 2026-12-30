@@ -12,7 +12,7 @@ namespace Mutter.Web.Services;
 /// <summary>按稳定快照读取索引候选，只为当前页加载正文和精确的投递关联。</summary>
 public sealed class ChatTimelineReader(AppDbContext db)
 {
-    public static readonly string[] Sources = ["", "observe", "at", "bot", "proactive", "decision"];
+    public static readonly string[] Sources = ["", "observe", "at", "bot", "scheduled", "proactive", "decision"];
 
     public static bool TrySnapshot(string? value, out long messageId, out long decisionId)
     {
@@ -144,7 +144,8 @@ public sealed class ChatTimelineReader(AppDbContext db)
         {
             "observe" => messages.Where(m => m.ChatType == 0 && !m.IsBotMessage && !m.HasAtBot),
             "at" => messages.Where(m => m.ChatType == 0 && !m.IsBotMessage && m.HasAtBot),
-            "bot" => messages.Where(m => m.IsBotMessage && !m.IsProactive),
+            "bot" => messages.Where(m => m.IsBotMessage && !m.IsProactive && m.ScheduledRunId == null),
+            "scheduled" => messages.Where(m => m.ScheduledRunId != null),
             "proactive" => messages.Where(m => m.IsBotMessage && m.IsProactive),
             "decision" => messages.Where(m => false),
             _ => messages
@@ -185,7 +186,7 @@ public sealed class ChatTimelineReader(AppDbContext db)
         // 列表只投影可见字段；不读取 RawSegmentsJson、token 记账及决策窗口等大字段。
         var rows = await db.ChatMessages.AsNoTracking().Where(m => messageIds.Contains(m.Id))
             .Select(m => new { m.Id, m.CreatedAt, m.ChatType, m.GroupId, m.UserId, m.UserName, m.PlainText,
-                m.HasImage, m.HasAtBot, m.IsBotMessage, m.IsProactive }).ToDictionaryAsync(m => m.Id, ct);
+                m.HasImage, m.HasAtBot, m.IsBotMessage, m.IsProactive, m.ScheduledRunId }).ToDictionaryAsync(m => m.Id, ct);
         var events = await db.ProactiveChatLogs.AsNoTracking().Where(l => logIds.Contains(l.Id))
             .Select(l => new { l.Id, l.GroupId, l.EvaluatedAt, l.Outcome, l.Topic, l.Reason, l.Detail }).ToDictionaryAsync(l => l.Id, ct);
         var groupIds = rows.Values.Select(m => m.GroupId).Concat(events.Values.Select(l => l.GroupId))
@@ -221,7 +222,7 @@ public sealed class ChatTimelineReader(AppDbContext db)
                 Id = m.Id, CreatedAt = m.CreatedAt, ChatType = m.ChatType,
                 GroupId = m.GroupId, GroupName = m.GroupId is null ? null : names.GetValueOrDefault(m.GroupId),
                 UserId = m.UserId, UserName = m.UserName, PlainText = m.PlainText, HasImage = m.HasImage,
-                HasAtBot = m.HasAtBot, IsBotMessage = m.IsBotMessage, IsProactive = m.IsProactive,
+                HasAtBot = m.HasAtBot, IsBotMessage = m.IsBotMessage, IsProactive = m.IsProactive, ScheduledRunId = m.ScheduledRunId,
                 DecisionId = uniqueLinks.TryGetValue(m.Id, out var id) ? id : null
             });
         }

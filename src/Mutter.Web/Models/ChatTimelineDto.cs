@@ -34,6 +34,7 @@ public sealed class ChatTimelineItemDto
     public bool HasAtBot { get; set; }
     public bool IsBotMessage { get; set; }
     public bool IsProactive { get; set; }
+    public string? ScheduledRunId { get; set; }
     public long? DecisionId { get; set; }
     public string? Outcome { get; set; }
     public string? Topic { get; set; }

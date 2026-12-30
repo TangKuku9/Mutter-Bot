@@ -58,14 +58,19 @@
 
     <QqGroupDialog v-if="qqGroup" :group="qqGroup" @close="qqGroup = null; load()" />
 
-    <el-dialog v-model="dialog" :before-close="closeEditor" width="560px">
+    <el-dialog v-model="dialog" :before-close="closeEditor" width="min(680px, 95vw)">
       <template #header>
         <div class="dialog-head">
-          <b>群配置</b>
+          <b>群配置 · {{ form?.name || activeGroup?.qqName || editingId }}</b>
           <el-button size="small" @click="openHelp('isEnabled')">参数说明</el-button>
         </div>
       </template>
+      <nav class="group-links" aria-label="本群功能">
+        <router-link v-for="link in groupLinks" :key="link.path" :to="{ path:link.path, query:{group:editingId} }">{{ link.name }}</router-link>
+      </nav>
+      <div class="group-status">QQ 主动推送 · {{ activeGroup?.qqProactive == null ? '未知' : activeGroup.qqProactive ? '允许' : '关闭' }}　接收范围 · {{ activeGroup?.qqScope || '未知' }}</div>
       <el-form :model="form" label-width="110px" v-if="form">
+        <h3 class="group-section">响应与消息接收</h3>
         <el-form-item label="群名">
           <el-input v-model="form.name" maxlength="50" clearable
             placeholder="手工备注优先，留空可显示同步的 QQ 群名" />
@@ -92,6 +97,7 @@
           <el-input v-model="form.botMentionOpenId" clearable placeholder="默认自动识别，旧版事件可填识别码" />
           <ParamHelpButton :label="helpLabel('botMentionOpenId')" @click="openHelp('botMentionOpenId')" />
         </el-form-item>
+        <h3 class="group-section">聊天人设与生成参数</h3>
         <el-form-item label="人设">
           <el-select v-model="form.activeCharacter" clearable placeholder="留空用全局默认" style="width: 260px">
             <el-option v-for="c in characters" :key="c.name" :label="c.displayName" :value="c.name">
@@ -100,30 +106,6 @@
             </el-option>
           </el-select>
           <ParamHelpButton :label="helpLabel('activeCharacter')" @click="openHelp('activeCharacter')" />
-        </el-form-item>
-        <el-form-item label="群记忆摘要">
-          <el-input v-model="form.groupMemory" type="textarea" :rows="5" maxlength="4000" show-word-limit
-            :disabled="memoryLoading || memoryUnavailable" v-loading="memoryLoading"
-            placeholder="人工维护的群背景摘要，供普通 @ 回复和择机发言参考" />
-          <ParamHelpButton :label="helpLabel('groupMemory')" @click="openHelp('groupMemory')" />
-          <!-- 下面几行是当前状态，不是参数说明，留在原地 -->
-          <div class="sub-hint" v-if="memoryLoading">正在读取已有摘要，请稍候……</div>
-          <div class="sub-hint" v-else-if="memoryUnavailable">摘要读取失败，本次保存不会改动群记忆；关闭后重新打开可重试。</div>
-          <div class="sub-hint" v-else-if="memoryUpdatedAt">
-            上次更新 {{ fmt(memoryUpdatedAt) }}
-            <el-popconfirm title="确定清空本群记忆？删除后不可恢复。" width="220" @confirm="clearMemory">
-              <template #reference>
-                <el-button size="small" type="danger" link :loading="clearingMemory">清空记忆</el-button>
-              </template>
-            </el-popconfirm>
-          </div>
-        </el-form-item>
-        <el-form-item label="本群记忆注入">
-          <el-select v-model="form.memoryInjectionEnabled" clearable placeholder="跟随全局" style="width: 260px">
-            <el-option :value="true" label="开启：本群注入" />
-            <el-option :value="false" label="关闭：本群不注入" />
-          </el-select>
-          <ParamHelpButton :label="helpLabel('memoryInjectionEnabled')" @click="openHelp('memoryInjectionEnabled')" />
         </el-form-item>
         <el-form-item label="群专属提示词">
           <el-input v-model="form.customSystemPrompt" type="textarea" :rows="3"
@@ -135,6 +117,36 @@
             placeholder="留空用全局" />
           <el-button link type="primary" style="margin-left: 8px" @click="form.customTemperature = null">用全局</el-button>
           <ParamHelpButton :label="helpLabel('customTemperature')" @click="openHelp('customTemperature')" />
+        </el-form-item>
+        <h3 class="group-section">群记忆</h3>
+        <div class="memory-use">
+          <div v-for="[name,status] in memoryStatus" :key="name"><b>{{ name }}</b>{{ status }}</div>
+          <router-link :to="{ path:'/group-memory', query:{group:editingId} }">管理自动学习和记忆条目</router-link>
+          <div class="sub-hint">暂停使用会保留摘要和条目，自动学习可单独关闭。定时任务始终不读取群记忆。</div>
+        </div>
+        <el-form-item label="群记忆摘要">
+          <el-input v-model="form.groupMemory" type="textarea" :rows="5" maxlength="4000" show-word-limit
+            :disabled="memoryLoading || memoryUnavailable" v-loading="memoryLoading"
+            placeholder="人工维护的群背景摘要，供普通 @ 回复和择机发言参考" />
+          <ParamHelpButton :label="helpLabel('groupMemory')" @click="openHelp('groupMemory')" />
+          <!-- 下面几行是当前状态，不是参数说明，留在原地 -->
+          <div class="sub-hint" v-if="memoryLoading">正在读取已有摘要，请稍候……</div>
+          <div class="sub-hint" v-else-if="memoryUnavailable">摘要读取失败，本次保存不会改动群记忆；关闭后重新打开可重试。</div>
+          <div class="sub-hint" v-else-if="memoryUpdatedAt">
+            上次更新 {{ fmt(memoryUpdatedAt) }}
+            <el-popconfirm title="确定清空本群的人工摘要？删除后不可恢复。" width="220" @confirm="clearMemory">
+              <template #reference>
+                <el-button size="small" type="danger" link :loading="clearingMemory">清空人工摘要</el-button>
+              </template>
+            </el-popconfirm>
+          </div>
+        </el-form-item>
+        <el-form-item label="本群记忆注入">
+          <el-select v-model="form.memoryInjectionEnabled" clearable placeholder="跟随全局" style="width: 260px">
+            <el-option :value="true" label="开启：允许使用" />
+            <el-option :value="false" label="关闭：暂停使用" />
+          </el-select>
+          <ParamHelpButton :label="helpLabel('memoryInjectionEnabled')" @click="openHelp('memoryInjectionEnabled')" />
         </el-form-item>
       </el-form>
       <template #footer>
@@ -198,6 +210,25 @@ const dialog = ref(false)
 const saving = ref(false)
 const form = ref(null)
 const editingId = ref('')
+const activeGroup = computed(() => groups.value.find(g => g.groupOpenId === editingId.value))
+const groupLinks = [
+  { path:'/scheduled-tasks', name:'定时任务' }, { path:'/proactive', name:'择机发言' },
+  { path:'/messaging', name:'发送规则' }
+]
+const usage = ref(null)
+const memoryStatus = computed(() => {
+  const group = form.value, settings = usage.value
+  if (!group || !settings) return []
+  const reason = !group.isEnabled ? '群响应已关闭' : group.memoryInjectionEnabled === false ? '本群已关闭记忆使用' : ''
+  const proactiveReason = reason || (!settings.proactiveEnabled ? '择机总开关已关' :
+    !group.aiProactiveEnabled ? '本群择机已关' : activeGroup.value?.pausedUntilUtc ? '本群择机暂停中' : '')
+  const source = settings.proactiveOverridden ? '本群择机参数' : '全局择机参数'
+  return [
+    ['自动学习', !settings.learning ? '未开启' : group.isEnabled ? '已开启' : '群响应已关闭'],
+    ['普通回复', reason || (settings.chat ? '可使用 · 全局 AI 设置开启' : '全局 AI 设置已关闭')],
+    ['择机判定', proactiveReason || (settings.proactive ? '可使用 · ' : '已关闭 · ') + source]
+  ]
+})
 const memoryUnavailable = ref(false)
 const memoryLoading = ref(false)
 const memoryUpdatedAt = ref(null), memoryVersion = ref(null)
@@ -276,7 +307,7 @@ const HELP = {
     lines: [
       '人工维护的群背景，可供普通 @ 回复和择机发言参考。',
       '不会自动摘要或更新；两种场景分别受各自全局开关与本群设置控制。',
-      '最多 4000 字。删除用下方「清空记忆」按钮，有确认且立即生效。'
+      '最多 4000 字。删除用下方「清空人工摘要」按钮，有确认且立即生效。'
     ]
   },
   memoryInjectionEnabled: {
@@ -327,6 +358,7 @@ const load = async () => {
 const edit = async (row) => {
   editingId.value = row.groupOpenId
   const id = editingId.value
+  usage.value = null
   memoryUnavailable.value = false
   memoryUpdatedAt.value = null
   form.value = {
@@ -349,6 +381,7 @@ const edit = async (row) => {
   try {
     const { data } = await api.get(`/proactive/groups/${encodeURIComponent(id)}/memory`)
     if (editingId.value !== id) return
+    usage.value = data.usage
     memoryVersion.value = data.version
     form.value.groupMemory = data.summary ?? ''
     originalForm.value.groupMemory = form.value.groupMemory
@@ -392,10 +425,22 @@ const save = async () => {
   } finally { saving.value = false }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await load()
+  const target = groups.value.find(g => g.groupOpenId === route.query.group)
+  if (target) edit(target)
+})
 </script>
 
 <style scoped>
+.group-section { font-size:15px; margin:18px 0; padding-top:16px; border-top:1px solid var(--panel-border-soft) }
+.memory-use { padding:12px 16px; margin-bottom:18px; background:var(--el-fill-color-light); border-radius:8px; font-size:13px; line-height:1.9 }
+.memory-use b { display:inline-block; min-width:76px }
+.memory-use a { color:var(--panel-accent-text) }
+.group-links { display:flex; gap:12px 18px; flex-wrap:wrap; padding:14px; background:var(--el-fill-color-light); border-radius:8px }
+.group-links a { color:var(--panel-accent-text); font-size:14px }
+.group-status { color:var(--panel-text-muted); font-size:13px; margin:12px 0 20px }
+.dialog-head b { overflow-wrap:anywhere; min-width:0 }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .group-actions { display: flex; flex-wrap: wrap; row-gap: 8px; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; }

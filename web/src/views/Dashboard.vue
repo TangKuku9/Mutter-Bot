@@ -13,6 +13,11 @@
       <p v-if="stats.unknownUsageCount">{{ stats.unknownUsageCount }} 次请求未返回完整用量，累计 Token 只包含已知部分。</p>
     </div>
 
+    <div v-if="schedule.name || schedule.issues" class="task-summary">
+      <router-link to="/scheduled-tasks">定时任务</router-link>
+      <span v-if="schedule.name">下次执行　{{ schedule.name }} · {{ localTime(schedule.nextUtc) }} 北京时间</span>
+      <span v-if="schedule.issues" class="health-warning">近 24 小时有 {{ schedule.issues }} 次异常</span>
+    </div>
     <RuntimePanel :runtime="runtime" :stale="runtimeStale" :loading="!runtimeLoaded && !runtimeStale" :loaded="runtimeLoaded">
       <template #health>
         <el-card shadow="never" class="service-health">
@@ -51,6 +56,12 @@ import { botReadiness, botStatus, panelAvailability } from '../botStatus'
 import { useVisiblePolling } from '../useVisiblePolling'
 import RuntimePanel from '../components/RuntimePanel.vue'
 
+import { localTime } from '../scheduledTasks'
+const schedule = ref({})
+useVisiblePolling(async signal => {
+  const { data } = await api.get('/scheduled-tasks/summary', { signal, skipErrorMessage:true })
+  if (!signal.aborted && data) schedule.value = data
+}, 60000)
 const status = computed(() => botStatus.data)
 const qq = ref({})
 const qqUnavailable = ref(false)
@@ -97,6 +108,7 @@ onUnmounted(() => qqRequest.abort())
 </script>
 
 <style scoped>
+.task-summary { display:flex; align-items:center; gap:10px 18px; flex-wrap:wrap; padding:14px 18px; background:var(--panel-surface); border:1px solid var(--panel-border-soft); border-radius:12px; margin-bottom:16px; font-size:14px; overflow-wrap:anywhere }
 .dashboard-notice { margin-bottom: 16px; }
 .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 22px; }
 .stat-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--panel-text-muted); font-size: 13px; }

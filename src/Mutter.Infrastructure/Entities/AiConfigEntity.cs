@@ -2,6 +2,7 @@ namespace Mutter.Infrastructure.Entities;
 
 public class AiConfigEntity
 {
+    public long EditRevision { get; set; }
     public string FallbackConnectionId { get; set; } = string.Empty;
     public string FallbackModelName { get; set; } = string.Empty;
     public string ProviderConnectionId { get; set; } = string.Empty;

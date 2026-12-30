@@ -31,7 +31,8 @@ export function matchesChatMessage(message, { groupId = '', source = '' } = {}) 
   if (groupId && message.groupId !== groupId) return false
   if (source === 'at') return message.chatType === 0 && !message.isBotMessage && message.hasAtBot
   if (source === 'observe') return message.chatType === 0 && !message.isBotMessage && !message.hasAtBot
-  if (source === 'bot') return message.isBotMessage && !message.isProactive
+  if (source === 'scheduled') return !!message.scheduledRunId
+  if (source === 'bot') return message.isBotMessage && !message.isProactive && !message.scheduledRunId
   if (source === 'proactive') return message.isBotMessage && message.isProactive
   return true
 }

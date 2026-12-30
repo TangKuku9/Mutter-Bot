@@ -9,4 +9,5 @@ public sealed record SelfUpdatePlan(
     string? ExpectedSha256,
     string? ChecksumUrl,
     string? RuntimeVersion,
-    bool AllowAnyHttps);
+    bool AllowAnyHttps,
+    IReadOnlyList<string>? FallbackUrls = null);

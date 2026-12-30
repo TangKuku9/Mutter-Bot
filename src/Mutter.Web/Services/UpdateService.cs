@@ -18,7 +18,8 @@ public sealed class UpdateService
     public const string OfficialManifestUrl = RepoUrl + "/releases/latest/download/update.json";
 
     private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(10);
-    private static readonly TimeSpan ManifestTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly IReadOnlyList<string> MirrorHosts = ["gh-proxy.com", "ghproxy.net"];
+    private static readonly TimeSpan ManifestTimeout = TimeSpan.FromSeconds(7);
     private const int MaxManifestBytes = 1024 * 1024;
     private const int MaxSignatureBytes = 16 * 1024;
 
@@ -40,7 +41,7 @@ public sealed class UpdateService
 
     /// <summary>
     /// 查询最新正式版并计算当前进程是否具备一键更新条件。
-    /// 优先读取发布清单（可来自 GitHub 或签名镜像），清单不可用时回退旧的 GitHub API 路径。
+    /// 官方源先直连 GitHub，再尝试签名镜像。手动指定的源不参与自动切换。
     /// </summary>
     public async Task<SelfUpdateCheck> GetStatusAsync(CancellationToken ct = default, string? forceKind = null)
     {
@@ -59,19 +60,23 @@ public sealed class UpdateService
         var fetch = await FetchManifestAsync(settings, ct, useCache: true);
         if (fetch.Manifest is not null)
         {
+            info.MirrorHost = fetch.MirrorHost;
+            if (fetch.MirrorHost is not null) info.Source = UpdateSettings.SourceMirror;
             var (plan, reason) = ApplyManifestInfo(info, fetch, settings, currentVersion, forceKind);
             info.CanSelfUpdate = plan is not null;
             info.SelfUpdateReason = reason;
             return new SelfUpdateCheck(info, plan);
         }
 
-        if (settings.Source == UpdateSettings.SourceGitHub)
+        if (fetch.AllowLegacy)
         {
-            // 兼容尚未上传 update.json 的旧版本，以及 GitHub API 可用但清单暂时缺失的情况。
+            // 兼容没有清单的旧版本，但不能用旧版 API 绕过验签失败。
             var (release, error) = await GetReleaseAsync(ct);
             if (release is not null)
             {
                 var (plan, reason) = ApplyLegacyRelease(info, release, currentVersion);
+                if (settings.Mode == UpdateSettings.ModeCheck && info.HasUpdate)
+                    (plan, reason) = (null, "更新方式为“仅检查”，未启用一键更新");
                 info.CanSelfUpdate = plan is not null;
                 info.SelfUpdateReason = reason;
                 info.SignatureStatus = "legacy";
@@ -106,6 +111,7 @@ public sealed class UpdateService
         var result = new UpdateSourceTestDto
         {
             Reachable = fetch.Manifest is not null,
+            MirrorHost = fetch.MirrorHost,
             Error = fetch.Error,
             Version = fetch.Manifest?.Version,
             LatencyMs = (int)Math.Min(int.MaxValue, started.ElapsedMilliseconds),
@@ -203,17 +209,36 @@ public sealed class UpdateService
         info.AssetSize = asset.Size;
         info.AssetKind = asset.Kind;
 
+        var urls = settings.Source == UpdateSettings.SourceGitHub && fetch.SignatureVerified
+            ? OfficialAssetUrls(manifest, asset, assetUrl, fetch.MirrorHost)
+            : [assetUrl];
         var plan = new SelfUpdatePlan(
             info.LatestVersion,
             asset.Name,
-            assetUrl,
+            urls[0],
             asset.Size,
             asset.Kind,
             asset.Sha256,
             null,
             asset.RuntimeVersion,
-            fetch.SignatureVerified);
+            fetch.SignatureVerified,
+            urls[1..]);
         return (plan, null);
+    }
+
+    internal static string[] OfficialAssetUrls(
+        UpdateManifest manifest, UpdateAsset asset, string resolvedUrl, string? preferredMirror)
+    {
+        // 只转发本仓库的公开 Release 文件，不把任意地址、查询参数或自定义源交给第三方。
+        var name = Uri.EscapeDataString(asset.Name);
+        var latest = $"{LatestReleasePage}/download/{name}";
+        var versioned = $"{RepoUrl}/releases/download/v{manifest.Version}/{name}";
+        var direct = manifest.Tag == $"v{manifest.Version}" ? versioned : latest;
+        if (resolvedUrl != latest && resolvedUrl != direct) return [resolvedUrl];
+
+        var mirrors = MirrorHosts.OrderByDescending(host => host == preferredMirror)
+            .Select(host => $"https://{host}/{direct}");
+        return preferredMirror is null ? [direct, .. mirrors] : [.. mirrors, direct];
     }
 
     private static (SelfUpdatePlan? Plan, string? Reason) ApplyLegacyRelease(
@@ -266,76 +291,69 @@ public sealed class UpdateService
             if (useCache && TryGetCached(settings, manifestUrl, out cached))
                 return cached;
 
-            var (bytes, _, error) = await GetBytesAsync(manifestUrl, MaxManifestBytes, ct);
-            if (bytes is null)
-                return new ManifestFetch(null, error ?? "无法获取更新清单", false, false, "missing", manifestUrl);
+            var fetch = await FetchFromSourceAsync(settings, manifestUrl, ct);
+            if (settings.Source == UpdateSettings.SourceGitHub &&
+                fetch.Manifest is null && fetch.SignatureStatus != "invalid")
+            {
+                var errors = new List<string> { $"GitHub：{fetch.Error}" };
+                foreach (var host in MirrorHosts)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var candidate = await FetchFromSourceAsync(settings, manifestUrl, ct, host);
+                    if (candidate.Manifest is not null)
+                    {
+                        _logger.LogInformation("GitHub 直连失败，已使用签名镜像 {Host}", host);
+                        fetch = candidate;
+                        break;
+                    }
 
-            var (sigBytes, sigStatus, _) = await GetBytesAsync(
-                manifestUrl + ".sig", MaxSignatureBytes, ct);
-            var signed = sigBytes is not null;
-            var signatureStatus = "missing";
+                    errors.Add($"{host}：{candidate.Error}");
+                    if (candidate.SignatureStatus == "invalid") fetch = candidate;
+                }
 
-            if (signed && !string.IsNullOrWhiteSpace(settings.PublicKey))
-            {
-                var signature = Encoding.UTF8.GetString(sigBytes!);
-                if (!UpdateSignature.TryVerify(bytes, signature, settings.PublicKey, out var verifyError))
-                    return new ManifestFetch(null, verifyError, false, true, "invalid", manifestUrl);
-
-                signatureStatus = "valid";
-            }
-            else if (!signed && settings.Source != UpdateSettings.SourceGitHub)
-            {
-                return new ManifestFetch(
-                    null, "更新清单缺少签名文件（update.json.sig）", false, false, "missing", manifestUrl);
-            }
-            else if (string.IsNullOrWhiteSpace(settings.PublicKey) &&
-                     settings.Source != UpdateSettings.SourceGitHub)
-            {
-                return new ManifestFetch(
-                    null,
-                    "镜像/自定义更新源必须配置清单签名公钥，否则无法防止镜像篡改更新包",
-                    false,
-                    signed,
-                    "not_configured",
-                    manifestUrl);
-            }
-            else
-            {
-                // 官方源允许未签名清单（与旧版 GitHub API + SHA256SUMS 行为一致），
-                // 但一旦有签名就用配置的公钥严格校验。镜像/自定义源不允许这条降级路径。
-                signatureStatus = signed ? "not_configured" : "missing";
-                if (!signed && settings.Source == UpdateSettings.SourceGitHub)
-                    _logger.LogInformation("官方更新清单未签名，按未签名来源处理");
-                if (sigStatus is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    _logger.LogInformation("读取官方更新清单签名失败：{Status}", sigStatus);
+                if (fetch.Manifest is null)
+                    return fetch with { Error = string.Join("；", errors) };
             }
 
-            var manifest = UpdateManifest.TryParse(bytes, out var parseError);
-            if (manifest is null)
-                return new ManifestFetch(null, parseError, false, signed, signatureStatus, manifestUrl);
-
-            var fetch = new ManifestFetch(
-                manifest,
-                null,
-                signatureStatus == "valid",
-                signed,
-                signatureStatus,
-                manifestUrl);
-
-            if (useCache)
-                _cache = new ManifestCache(
-                    settings.Source,
-                    manifestUrl,
-                    settings.PublicKey,
-                    fetch,
-                    DateTime.UtcNow);
-
+            if (useCache && fetch.Manifest is not null)
+                _cache = new ManifestCache(settings.Source, manifestUrl, settings.PublicKey, fetch, DateTime.UtcNow);
             return fetch;
         }
         finally
         {
             _fetchLock.Release();
         }
+    }
+
+    private async Task<ManifestFetch> FetchFromSourceAsync(
+        UpdateSettings settings, string manifestUrl, CancellationToken ct, string? mirrorHost = null)
+    {
+        var direct = settings.Source == UpdateSettings.SourceGitHub && mirrorHost is null;
+        var url = mirrorHost is null ? manifestUrl : $"https://{mirrorHost}/{manifestUrl}";
+        // 同一线路并发取清单与签名，每条线路只占一个超时窗口。
+        var manifestTask = GetBytesAsync(url, MaxManifestBytes, ct);
+        var signatureTask = GetBytesAsync(url + ".sig", MaxSignatureBytes, ct);
+        await Task.WhenAll(manifestTask, signatureTask);
+        var (bytes, _, error) = await manifestTask;
+        if (bytes is null)
+            return new ManifestFetch(null, error, false, false, "missing", manifestUrl, AllowLegacy: direct);
+
+        var (sigBytes, sigStatus, sigError) = await signatureTask;
+        var signed = sigBytes is not null;
+        if (sigBytes is not null)
+        {
+            if (!UpdateSignature.TryVerify(bytes, Encoding.UTF8.GetString(sigBytes), settings.PublicKey, out var verifyError))
+                return new ManifestFetch(null, verifyError, false, true, "invalid", manifestUrl);
+        }
+        else if (!direct || sigStatus != HttpStatusCode.NotFound)
+        {
+            // 只有 GitHub 直连明确返回 404 时才兼容未签名的旧发布。
+            return new ManifestFetch(null, $"无法获取更新清单签名（{sigError}）", false, false, "missing", manifestUrl);
+        }
+
+        var manifest = UpdateManifest.TryParse(bytes, out var parseError);
+        return new ManifestFetch(manifest, manifest is null ? parseError : null, signed, signed,
+            signed ? "valid" : "missing", manifestUrl, mirrorHost);
     }
 
     private bool TryGetCached(UpdateSettings settings, string manifestUrl, out ManifestFetch fetch)
@@ -372,6 +390,8 @@ public sealed class UpdateService
                 request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
                 return (null, response.StatusCode, $"HTTP {(int)response.StatusCode}");
+            if (string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+                return (null, response.StatusCode, "更新源返回了网页");
 
             if (response.Content.Headers.ContentLength > maxBytes)
                 return (null, response.StatusCode, "更新清单响应过大");
@@ -402,6 +422,10 @@ public sealed class UpdateService
         catch (HttpRequestException ex)
         {
             return (null, null, $"无法连接更新源：{ex.Message}");
+        }
+        catch (IOException ex)
+        {
+            return (null, null, $"读取更新源失败：{ex.Message}");
         }
     }
 
@@ -631,7 +655,9 @@ public sealed class UpdateService
         bool SignatureVerified,
         bool Signed,
         string SignatureStatus,
-        string ManifestUrl);
+        string ManifestUrl,
+        string? MirrorHost = null,
+        bool AllowLegacy = false);
 
     private sealed record ManifestCache(
         string Source,

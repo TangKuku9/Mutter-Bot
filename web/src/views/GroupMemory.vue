@@ -5,6 +5,7 @@
         <el-select :model-value="groupId" placeholder="选择一个群" filterable aria-label="选择群记忆的群" @change="changeGroup">
           <el-option v-for="group in groups" :key="group.groupOpenId" :value="group.groupOpenId" :label="group.name || group.qqName || group.groupOpenId" />
         </el-select>
+        <router-link v-if="groupId" :to="{ path: '/groups', query: { group:groupId } }">本群摘要与回复设置</router-link>
         <el-button :disabled="!groupId || saving" @click="refresh">刷新</el-button>
       </div>
       <el-result v-if="!loading && groupsFailed" icon="warning" title="群列表读取失败" sub-title="请检查网络或登录状态后重试">

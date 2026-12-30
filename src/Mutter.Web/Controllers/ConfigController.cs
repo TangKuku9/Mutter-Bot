@@ -66,6 +66,7 @@ public partial class ConfigController : ControllerBase
         {
             return new AiConfigDto
             {
+                EditRevision = 0,
                 Temperature = 0.7,
                 MaxTokens = 2048,
                 MaxContextMessages = 20,
@@ -84,6 +85,7 @@ public partial class ConfigController : ControllerBase
         var hasKey = connection != null ? connection.ApiKey.Length > 0 : entity.ApiKey.Length > 0;
         return new AiConfigDto
         {
+            EditRevision = entity.EditRevision,
             ProviderConnectionId = entity.ProviderConnectionId,
             ProviderConnectionVersion = connection?.Revision ?? "",
             Connections = connections,
@@ -147,7 +149,10 @@ public partial class ConfigController : ControllerBase
     [HttpPut("ai")]
     public async Task<IActionResult> UpdateAiConfig([FromBody] AiConfigInputDto dto)
     {
+        await using var tx = await _dbContext.Database.BeginTransactionAsync();
         var entity = await _dbContext.AiConfigs.FirstOrDefaultAsync();
+        if (dto.EditRevision.HasValue && dto.EditRevision != (entity?.EditRevision ?? 0))
+            return Conflict(new { error = "AI 配置已在其他会话中修改，请重新加载后再保存" });
         if (entity == null)
         {
             entity = new AiConfigEntity();
@@ -174,7 +179,9 @@ public partial class ConfigController : ControllerBase
                 ? string.Empty
                 : ResolveSubmittedApiKey(entity.ApiKey, dto.ApiKey);
         ApplyNormalizedAiConfigInput(entity, dto, apiKey);
+        entity.EditRevision++;
         await _dbContext.SaveChangesAsync();
+        await tx.CommitAsync();
         return NoContent();
     }
 
@@ -333,8 +340,9 @@ public partial class ConfigController : ControllerBase
     }
 
     [HttpPost("ai/presets/{id:int}/apply")]
-    public async Task<ActionResult<AiConfigDto>> ApplyAiPreset(int id)
+    public async Task<ActionResult<AiConfigDto>> ApplyAiPreset(int id, [FromQuery] long? editRevision = null)
     {
+        await using var tx = await _dbContext.Database.BeginTransactionAsync();
         var preset = await _dbContext.AiPresets.FirstOrDefaultAsync(p => p.Id == id);
         if (preset == null) return NotFound(new { error = "预设不存在" });
 
@@ -343,6 +351,8 @@ public partial class ConfigController : ControllerBase
 
         var entity = await _dbContext.AiConfigs.FirstOrDefaultAsync();
 
+        if (editRevision.HasValue && editRevision != (entity?.EditRevision ?? 0))
+            return Conflict(new { error = "AI 配置已更新，请重新加载后再应用预设" });
         if (config.ProviderConnectionId.Length == 0 && await _dbContext.AiProviderConnections.AnyAsync())
             return BadRequest(new { error = "该旧预设尚未绑定服务商连接：请在「管理预设」中编辑它并选择连接与模型后再应用" });
         var error = await ResolveConnectionAsync(config)
@@ -370,7 +380,9 @@ public partial class ConfigController : ControllerBase
         var apiKey = config.ProviderConnectionId.Length > 0 ? config.ApiKey
             : string.IsNullOrEmpty(preset.ApiKey) ? entity.ApiKey : preset.ApiKey;
         ApplyNormalizedAiConfigInput(entity, config, apiKey, applyingPreset: true);
+        entity.EditRevision++;
         await _dbContext.SaveChangesAsync();
+        await tx.CommitAsync();
 
         return Ok(await BuildAiConfigDtoAsync());
     }
