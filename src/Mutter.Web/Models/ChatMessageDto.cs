@@ -12,6 +12,7 @@ public class ChatMessageDto
     public bool HasAtBot { get; set; }
     public bool IsBotMessage { get; set; }
     public bool IsProactive { get; set; }
+    public string? ScheduledRunId { get; set; }
 
     /// <summary>群名。跨群列表里光看 openid 前几位认不出是哪个群。</summary>
     public string? GroupName { get; set; }

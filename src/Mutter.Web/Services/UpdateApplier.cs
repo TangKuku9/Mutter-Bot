@@ -59,11 +59,18 @@ public sealed class UpdateApplier
         IHttpClientFactory httpClientFactory,
         IHostApplicationLifetime lifetime,
         ILogger<UpdateApplier> logger)
+        : this(httpClientFactory, lifetime, logger, AppContext.BaseDirectory) { }
+
+    internal UpdateApplier(
+        IHttpClientFactory httpClientFactory,
+        IHostApplicationLifetime lifetime,
+        ILogger<UpdateApplier> logger,
+        string appDir)
     {
         _httpClientFactory = httpClientFactory;
         _lifetime = lifetime;
         _logger = logger;
-        _appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        _appDir = appDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
     private string UpdateDir => Path.Combine(_appDir, UpdateDirName);
@@ -554,19 +561,26 @@ public sealed class UpdateApplier
         Exception? lastError = null;
         var attempt = 1;
         var bestProgressBytes = GetFileLength(GetArchivePath(plan.AssetName));
+        string[] urls = [plan.AssetUrl, .. plan.FallbackUrls ?? []];
+        var route = 0;
 
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            var url = urls[route % urls.Length];
+            ValidateAssetUrl(url, plan.AllowAnyHttps);
             lock (_sync)
             {
+                _state.AssetUrl = url;
                 _state.DownloadedBytes = Math.Max(_state.DownloadedBytes, GetPartialLengthLocked());
                 UpdateProgressLocked(active: true, "downloading", null, persistNow: true);
             }
 
             try
             {
-                await DownloadAttemptAsync(plan, ct);
+                // 第一轮优先找到能响应的线路，后续重试仍允许慢连接。
+                var timeout = route < urls.Length - 1 ? TimeSpan.FromSeconds(10) : HeaderTimeout;
+                await DownloadAttemptAsync(plan with { AssetUrl = url }, timeout, ct);
                 return;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -589,20 +603,22 @@ public sealed class UpdateApplier
                 if (attempt >= MaxDownloadAttempts)
                     break;
                 attempt++;
+                route++;
 
                 lock (_sync)
                 {
                     _state.DownloadedBytes = Math.Max(_state.DownloadedBytes, currentBytes);
                     UpdateProgressLocked(active: true, "retrying", null, persistNow: true);
                 }
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(20, 2 * attempt)), ct);
+                if (route >= urls.Length)
+                    await Task.Delay(TimeSpan.FromSeconds(Math.Min(20, 2 * attempt)), ct);
             }
         }
 
         throw new IOException($"下载更新包失败：{lastError?.Message ?? "网络连接中断"}", lastError);
     }
 
-    private async Task DownloadAttemptAsync(SelfUpdatePlan plan, CancellationToken ct)
+    private async Task DownloadAttemptAsync(SelfUpdatePlan plan, TimeSpan connectTimeout, CancellationToken ct)
     {
         var archivePath = GetArchivePath(plan.AssetName);
         var existingBytes = GetFileLength(archivePath);
@@ -659,7 +675,7 @@ public sealed class UpdateApplier
 
         var client = _httpClientFactory.CreateClient(DownloadClientName);
         using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        headerTimeout.CancelAfter(HeaderTimeout);
+        headerTimeout.CancelAfter(connectTimeout);
 
         HttpResponseMessage response;
         try
@@ -673,11 +689,13 @@ public sealed class UpdateApplier
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new TimeoutException($"连接下载服务器超过 {HeaderTimeout.TotalSeconds:0} 秒无响应");
+            throw new TimeoutException($"连接下载服务器超过 {connectTimeout.TotalSeconds:0} 秒无响应");
         }
 
         using (response)
         {
+            if (string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+                throw new HttpRequestException("下载服务器返回了网页");
             long totalBytes;
             var append = false;
 
@@ -755,6 +773,8 @@ public sealed class UpdateApplier
                 }
                 existingBytes = 0;
                 totalBytes = response.Content.Headers.ContentLength ?? plan.AssetSize;
+                if (plan.AssetSize > 0 && totalBytes != plan.AssetSize)
+                    throw new HttpRequestException("响应长度与更新清单不符");
                 lock (_sync)
                 {
                     _state.ETag = response.Headers.ETag?.ToString();
@@ -1020,6 +1040,8 @@ public sealed class UpdateApplier
             Phase = phase,
             Version = _state.Version,
             AssetName = _state.AssetName,
+            MirrorHost = Uri.TryCreate(_state.AssetUrl, UriKind.Absolute, out var uri) &&
+                         UpdateService.MirrorHosts.Contains(uri.Host) ? uri.Host : null,
             Kind = string.IsNullOrWhiteSpace(_state.Kind) ? "full" : _state.Kind,
             Error = error,
             Resumable = resumable,

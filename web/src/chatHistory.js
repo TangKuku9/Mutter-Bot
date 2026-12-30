@@ -23,7 +23,7 @@ const format = (value, formatter) => { const parsed = date(value); return parsed
 export const chatDay = value => format(value, dayFormat)
 export const chatTime = value => format(value, timeFormat)
 export const chatDateTime = value => format(value, dateTimeFormat)
-export const chatKind = row => row.isBotMessage ? (row.isProactive ? '择机接话' : 'Bot 应答') : row.chatType === 1 ? '私聊' : row.hasAtBot ? '被 @' : '围观'
+export const chatKind = row => row.scheduledRunId ? '定时任务' : row.isBotMessage ? (row.isProactive ? '择机接话' : 'Bot 应答') : row.chatType === 1 ? '私聊' : row.hasAtBot ? '被 @' : '围观'
 export const senderName = row => row.isBotMessage && (!row.userName || row.userName === 'Bot') ? 'Mutter' : row.userName || row.userId || '未记录发送者'
 export const decisionSent = outcome => ['sent_passive', 'sent_active'].includes(outcome)
 const sendFailed = outcome => ['failed_rejected', 'failed_rate_limited', 'failed_no_channel', 'failed_api_error'].includes(outcome)

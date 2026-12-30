@@ -120,13 +120,17 @@ test('safeHttpUrl only lets http/https through', () => {
   assert.equal(safeHttpUrl(undefined), '')
 })
 
-// ── 页面级用例：编译 AiSettings.vue 的真实 setup，只替换网络与 element-plus ──
-const { descriptor } = parse(readFileSync(new URL('../src/views/AiSettings.vue', import.meta.url), 'utf8'))
-const script = compileScript(descriptor, { id: 'ai-settings-state-test', genDefaultAs: 'TestComponent' })
-const setupBody = script.content.slice(script.content.indexOf('const TestComponent ='))
+// 编译实际持有配置状态的页面，只替换网络与 element-plus。
+function compilePage(name) {
+  const { descriptor } = parse(readFileSync(new URL(`../src/views/${name}.vue`, import.meta.url), 'utf8'))
+  return compileScript(descriptor, { id: name, genDefaultAs: 'TestComponent' })
+}
+const aiPage = compilePage('AiSettings')
+const networkPage = compilePage('NetworkSettings')
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
-async function createPage(t, { initialModel = 'base-model' } = {}) {
+async function createPage(t, { initialModel = 'base-model', script = aiPage } = {}) {
+  const setupBody = script.content.slice(script.content.indexOf('const TestComponent ='))
   const state = {
     config: normalizeAiSettings({ modelName: initialModel, providerConnectionId: 'connection-a',
       connections: [{ id: 'connection-a', name: 'Test connection', models: [initialModel, 'changed-model', 'dirty-model'].map(id => ({ id, name: id })) }],
@@ -332,7 +336,7 @@ test('检测绑定发起时的连接版本，过期报告不能选用', async t 
 })
 
 test('网络设置读取失败不提交默认 false，恢复后显示真实状态', async t => {
-  const { component, failNetwork, writes } = await createPage(t)
+  const { component, failNetwork, writes } = await createPage(t, { script: networkPage })
   assert.equal(component.network.value.loadFailed, false)
   failNetwork()
   await component.loadNetwork()

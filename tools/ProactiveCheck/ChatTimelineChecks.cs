@@ -217,7 +217,7 @@ internal static partial class RuntimeChecks
         for (var i = 0; i < 65; i++) boundaryMessages.Add(new ChatMessage
         {
             MessageId = $"boundary-{i}", GroupId = "BOUNDARY", CreatedAt = time.AddTicks(i % 7),
-            IsBotMessage = i % 3 == 0, IsProactive = i % 6 == 0, HasAtBot = i % 3 == 1
+            ScheduledRunId = i == 3 ? "run-a" : null, IsBotMessage = i % 3 == 0, IsProactive = i % 6 == 0, HasAtBot = i % 3 == 1
         });
         for (var i = 0; i < 70; i++) boundaryLogs.Add(new ProactiveChatLogEntity
         {
@@ -236,7 +236,8 @@ internal static partial class RuntimeChecks
             {
                 "observe" => !m.IsBotMessage && !m.HasAtBot,
                 "at" => !m.IsBotMessage && m.HasAtBot,
-                "bot" => m.IsBotMessage && !m.IsProactive,
+                "bot" => m.IsBotMessage && !m.IsProactive && m.ScheduledRunId == null,
+                "scheduled" => m.ScheduledRunId != null,
                 "proactive" => m.IsBotMessage && m.IsProactive,
                 "decision" => false,
                 _ => true

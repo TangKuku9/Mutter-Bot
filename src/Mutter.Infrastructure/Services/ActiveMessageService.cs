@@ -137,7 +137,7 @@ public class ActiveMessageService : IActiveMessageService
                 }
                 break;
             }
-            catch (QqApiException ex) when (msg.ForceVerifyImageResource && QqApiErrorCodes.IsDeliveryUncertain(ex))
+            catch (QqApiException ex) when (QqApiErrorCodes.IsDeliveryUncertain(ex))
             {
                 return new ActiveMessageSendResult { Reason = "unknown", ImageMaterialRejected = materialRejected };
             }

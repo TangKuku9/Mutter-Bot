@@ -38,6 +38,9 @@
       <el-button v-if="presetsError" link type="primary" @click="loadPresets">重新读取预设</el-button>
     </div>
     <div class="effective-summary" aria-live="polite"><el-icon><MagicStick /></el-icon><span>{{ summary }}</span></div>
+    <p class="global-draft-note">定时与择机共用的静默时段和频率上限在
+      <router-link :to="{ path: '/messaging', query: { group: scope || undefined } }">QQ 消息与频控</router-link> 管理。应用旧预设前请检查共用规则的差异。
+    </p>
     <div v-loading="groupLoading" class="parameter-sections">
       <section v-for="section in mainSections" :key="section.title" class="parameter-section">
         <div class="section-heading"><el-icon><component :is="section.icon" /></el-icon><div><h3>{{ section.title }}</h3><p>{{ section.note }}</p></div></div>
@@ -47,15 +50,15 @@
       </section>
     </div>
     <el-collapse v-model="advancedOpen" class="parameter-advanced"><el-collapse-item name="advanced">
-      <template #title><span>更多判定与通道设置</span><small>{{ fields.length - 6 }} 项</small></template>
-      <div class="advanced-fields"><ProactiveParameterField v-for="field in fields.slice(6)" :key="field.key" :field="field" :model-value="parameterValue(effective, field.key)"
+      <template #title><span>更多判定与通道设置</span><small>{{ advancedFields.length }} 项</small></template>
+      <div class="advanced-fields"><ProactiveParameterField v-for="field in advancedFields" :key="field.key" :field="field" :model-value="parameterValue(effective, field.key)"
         :global="isGlobal" :inherited="!hasOverride(selectedGroup?.draft.overrides, field.key)" :disabled="!ready || busy"
         @source="changeSource(field, $event)" @update:model-value="changeValue(field, $event)" /></div>
       <p v-if="!isGlobal && selectedGroup?.memoryAllowed === false" class="global-draft-note">群管理已禁止本群使用记忆，此处开启也不会注入。</p>
     </el-collapse-item></el-collapse>
     <div class="global-policy">
       <template v-if="isGlobal"><div class="policy-control"><label for="proactive-global-daily">全部群每日上限</label><el-input-number :key="String(busy || !ready)" id="proactive-global-daily" :model-value="globalConfig.maxGlobalPerDay" :min="1" :max="500" :precision="0" :controls="false" :disabled="busy || !ready" @change="changeGlobalLimit('maxGlobalPerDay', $event)" /><span>次</span></div>
-        <div class="policy-control"><label for="proactive-account-minute">账号每分钟上限</label><el-input-number :key="String(busy || !ready)" id="proactive-account-minute" :model-value="globalConfig.activePerAccountPerMinute" :min="1" :max="savedGlobal?.ceilingAccountPerMinute || 60" :precision="0" :controls="false" :disabled="busy || !ready" @change="changeGlobalLimit('activePerAccountPerMinute', $event)" /><span>条</span></div></template>
+        </template>
       <template v-else><span><b>全局约束</b>　全部群每日 {{ savedGlobal?.maxGlobalPerDay ?? '—' }} 次 · 账号每分钟 {{ savedGlobal?.activePerAccountPerMinute ?? '—' }} 条</span><el-button link type="primary" :disabled="busy" @click="scope = ''">查看全局默认<el-icon class="action-arrow"><TopRight /></el-icon></el-button></template>
     </div>
     <p v-if="invalidField" class="parameter-validation" role="alert">请填写有效的{{ invalidField }}后再保存。</p>
@@ -83,23 +86,27 @@
     <el-form label-position="top" :model="presetForm" class="preset-save-form" :disabled="savingPreset">
       <el-form-item label="预设名称"><el-input v-model="presetForm.name" maxlength="24" show-word-limit placeholder="例如：晚间闲聊" /></el-form-item>
       <el-form-item label="简短说明（选填）"><el-input v-model="presetForm.description" maxlength="120" placeholder="这组参数适合什么场景" /></el-form-item>
-      <el-form-item label="保存范围"><el-radio-group v-model="presetForm.mode" class="preset-mode"><el-radio value="all">全部可分群参数（{{ fields.length }} 项）</el-radio><el-radio value="custom" :disabled="!presetCustomCount">仅本群自定义项（{{ presetCustomCount }} 项）</el-radio></el-radio-group></el-form-item>
-    </el-form><p class="preset-context">预设包含参数，不包含参与开关和账号总量限制。</p>
+      <el-form-item label="保存范围"><el-radio-group v-model="presetForm.mode" class="preset-mode"><el-radio value="all">全部择机参数（{{ chatFields.length }} 项）</el-radio><el-radio value="custom" :disabled="!presetCustomCount">仅本群自定义项（{{ presetCustomCount }} 项）</el-radio></el-radio-group></el-form-item>
+    </el-form><p class="preset-context">新预设只包含择机参数，保留各群的参与开关、静默时段和主动发送规则。</p>
     <template #footer><el-button :disabled="savingPreset" @click="savePresetOpen = false">取消</el-button><el-button type="primary" :loading="savingPreset" @click="createPreset">保存预设</el-button></template>
   </el-dialog>
   <el-dialog v-model="applyOpen" :title="`应用「${applyingPreset?.name || ''}」`" width="600px" :style="dialogStyle" append-to-body>
     <p class="preset-context">应用到「{{ scopeName }}」 · {{ applyRows.length }} 项参数</p>
+    <el-alert v-if="fields.some(f => f.shared && hasOverride(applyingPreset?.values, f.key))" title="此预设包含共享发送规则，保存后也会影响定时任务。请核对下方差异。" :closable="false" type="warning" />
     <el-table :data="applyRows" class="preset-diff"><el-table-column prop="label" label="参数" min-width="120" /><el-table-column label="当前" min-width="140"><template #default="{ row }">{{ row.before }}<small v-if="!isGlobal">{{ row.inherited ? '跟随全局' : '本群自定义' }}</small></template></el-table-column><el-table-column label="应用后" min-width="140"><template #default="{ row }"><span class="preset-next">{{ row.after }}</span><small v-if="!isGlobal">本群自定义</small></template></el-table-column></el-table>
     <p class="preset-context apply-note">先载入草稿，保存设置后生效。未包含的参数保持当前设置。预设以后修改或删除，不会连带改动已保存的群。</p>
     <template #footer><el-button @click="applyOpen = false">取消</el-button><el-button type="primary" :disabled="busy" @click="applyPreset">应用到当前草稿</el-button></template>
   </el-dialog>
-  <el-dialog v-model="resetOpen" title="恢复跟随全局" width="440px" :style="dialogStyle" append-to-body><p class="preset-context">将「{{ scopeName }}」的 {{ customCount }} 项自定义参数恢复为跟随全局。保存本群设置后生效。</p><template #footer><el-button @click="resetOpen = false">取消</el-button><el-button type="primary" @click="resetOverrides">载入全局默认</el-button></template></el-dialog>
+  <el-dialog v-model="resetOpen" title="恢复跟随全局" width="440px" :style="dialogStyle" append-to-body><p class="preset-context">将「{{ scopeName }}」的 {{ customCount }} 项择机聊天参数恢复为跟随全局。保留本群的静默时段和主动发送规则。保存本群设置后生效。</p><template #footer><el-button @click="resetOpen = false">取消</el-button><el-button type="primary" @click="resetOverrides">载入全局默认</el-button></template></el-dialog>
 </template>
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Collection, FolderAdd, ArrowRight, TopRight, MagicStick, ChatDotRound, Clock } from '@element-plus/icons-vue'
 import api from '../api'
+import { useRoute } from 'vue-router'
+const route = useRoute()
+let initialGroup = route.query.group
 import { LatestRequest } from '../latestRequest'
 import { proactiveFields, copy, parameterValue, hasOverride, overrideCount, onlyParameters, changeParameter, applyParameterPreset, effectiveParameters, draftSignature, parameterText, defaultProactiveConfig, invalidParameterField, sortPresets } from '../proactiveParameters'
 import ProactiveParameterField from './ProactiveParameterField.vue'
@@ -131,16 +138,18 @@ const effective = computed(() => isGlobal.value ? props.globalConfig : effective
 const ready = computed(() => !!props.savedGlobal && (isGlobal.value || (!!selectedGroup.value && !groupError.value)))
 const busy = computed(() => props.savingGlobal || props.refreshing || savingGroup.value || groupLoading.value)
 const fields = computed(() => proactiveFields.map(field => ({ ...field, max: field.key === 'maxAttachedImages' ? props.savedGlobal?.ceilingAttachedImages || field.max : field.key === 'activePerGroupPerMinute' ? props.savedGlobal?.ceilingGroupPerMinute || field.max : field.key === 'activePerGroupPerDay' ? props.savedGlobal?.ceilingGroupPerDay || field.max : field.max })))
+const advancedFields = computed(() => fields.value.slice(6).filter(f => !f.shared))
 const mainSections = computed(() => [
   { title: '接话节奏', note: '把参与感和打扰程度调到合适的位置。', icon: ChatDotRound, fields: fields.value.slice(0, 3) },
-  { title: '观察与时段', note: '在合适的时间，读懂正在聊的话题。', icon: Clock, fields: fields.value.slice(3, 6) }
+  { title: '观察窗口', note: '在合适的时间，读懂正在聊的话题。', icon: Clock, fields: fields.value.slice(3, 5) }
 ])
 const groupHasDraft = id => groupStates[id] && draftSignature(groupStates[id].draft) !== draftSignature(groupStates[id].original)
 const dirtyGroups = computed(() => Object.keys(groupStates).filter(groupHasDraft))
 watch(() => dirtyGroups.value.length > 0, value => emit('dirty-groups', value), { immediate: true, flush: 'sync' })
 const otherDraftCount = computed(() => dirtyGroups.value.filter(id => id !== scope.value).length)
 const currentDirty = computed(() => isGlobal.value ? props.dirtyGlobal : !!groupHasDraft(scope.value))
-const customCount = computed(() => overrideCount(selectedGroup.value?.draft.overrides))
+const chatFields = proactiveFields.filter(field => !field.shared)
+const customCount = computed(() => chatFields.filter(field => hasOverride(selectedGroup.value?.draft.overrides, field.key)).length)
 const summary = computed(() => `${parameterText(fields.value[0], effective.value.liveliness)}倾向 · 至少间隔 ${effective.value.cooldownMinutes} 分钟 · 每日最多 ${effective.value.maxPerGroupPerDay} 次 · ${parameterText(fields.value[5], parameterValue(effective.value, 'quietHours'))}`)
 const chosenPreset = computed(() => presets.value.find(p => p.id === presetId.value))
 const invalidField = computed(() => invalidParameterField(effective.value, isGlobal.value, fields.value))
@@ -163,7 +172,11 @@ function changeSource(field, source) {
   selectedGroup.value.draft.overrides = changeParameter(selectedGroup.value.draft.overrides, field.key, parameterValue(effective.value, field.key), source === 'inherit')
 }
 function discardCurrent() { if (isGlobal.value) emit('reset-global'); else selectedGroup.value.draft = copy(selectedGroup.value.original) }
-function resetOverrides() { selectedGroup.value.draft.overrides = {}; resetOpen.value = false }
+function resetOverrides() {
+  const draft = selectedGroup.value.draft
+  draft.overrides = chatFields.reduce((values, field) => changeParameter(values, field.key, null, true), draft.overrides)
+  resetOpen.value = false
+}
 
 async function loadGroups() {
   groupsLoading.value = true
@@ -173,6 +186,8 @@ async function loadGroups() {
       // 群列表整体替换后，草稿只保留仍存在的群；当前群被移除时回到全局默认，避免草稿搁浅。
       const ids = new Set(groups.value.map(g => g.groupOpenId))
       for (const id of Object.keys(groupStates)) if (!ids.has(id)) delete groupStates[id]
+      if (initialGroup && ids.has(initialGroup)) scope.value = initialGroup
+      initialGroup = null
       if (scope.value && !ids.has(scope.value)) scope.value = ''
     })
   }
@@ -242,9 +257,13 @@ function applyPreset() {
   presetId.value = applyingPreset.value.id; applyOpen.value = false
   ElMessage.success('已载入当前草稿，保存设置后生效')
 }
+function chatParameters(values) {
+  return proactiveFields.filter(f => f.shared).reduce((draft, field) =>
+    changeParameter(draft, field.key, null, true), onlyParameters(copy(values)))
+}
 function openSavePreset() {
-  presetSourceName.value = scopeName.value; presetAllValues = onlyParameters(copy(effective.value))
-  presetCustomValues = isGlobal.value ? {} : onlyParameters(copy(selectedGroup.value.draft.overrides)); presetCustomCount.value = overrideCount(presetCustomValues)
+  presetSourceName.value = scopeName.value; presetAllValues = chatParameters(effective.value)
+  presetCustomValues = isGlobal.value ? {} : chatParameters(selectedGroup.value.draft.overrides); presetCustomCount.value = overrideCount(presetCustomValues)
   Object.assign(presetForm, { name: '', description: '', mode: 'all' }); savePresetOpen.value = true
 }
 function closeSavePreset(done) { if (!savingPreset.value) done() }

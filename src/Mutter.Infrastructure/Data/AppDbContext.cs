@@ -24,6 +24,8 @@ public class AppDbContext : DbContext
     public DbSet<QqGroupState> QqGroups => Set<QqGroupState>();
     public DbSet<QqFeedback> QqFeedbacks => Set<QqFeedback>();
     public DbSet<QqProfile> QqProfiles => Set<QqProfile>();
+    public DbSet<ScheduledTaskEntity> ScheduledTasks => Set<ScheduledTaskEntity>();
+    public DbSet<ScheduledRun> ScheduledRuns => Set<ScheduledRun>();
     public DbSet<OutgoingReply> OutgoingReplies => Set<OutgoingReply>();
     public DbSet<AiCallRecord> AiCallRecords => Set<AiCallRecord>();
     public DbSet<AiUsageArchiveEntity> AiUsageArchives => Set<AiUsageArchiveEntity>();
@@ -89,6 +91,11 @@ public class AppDbContext : DbContext
             e.HasIndex(r => r.OperationId);
             e.HasIndex(r => new { r.GroupId, r.StartedAt });
         });
+        modelBuilder.Entity<AiConfigEntity>().Property(a => a.EditRevision).HasDefaultValue(0L);
+        modelBuilder.Entity<ScheduledTaskEntity>().HasIndex(t => t.NextUtc);
+        modelBuilder.Entity<ScheduledRun>().HasIndex(t => new { t.TaskId, t.SlotUtc }).IsUnique();
+        modelBuilder.Entity<ScheduledRun>().HasIndex(t => t.SlotUtc);
+        modelBuilder.Entity<ScheduledRun>().HasIndex(t => new { t.State, t.SlotUtc });
         modelBuilder.Entity<OutgoingReply>(e =>
         {
             e.HasKey(r => r.Id);
@@ -965,6 +972,20 @@ public class AppDbContext : DbContext
     private async Task EnsureRuntimeSchemaAsync(CancellationToken ct)
     {
         await Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "ScheduledTasks" (
+                "Id" TEXT NOT NULL PRIMARY KEY, "ConfigJson" TEXT NOT NULL, "Revision" INTEGER NOT NULL, "NextUtc" TEXT
+            );
+            CREATE INDEX IF NOT EXISTS "IX_ScheduledTasks_NextUtc" ON "ScheduledTasks" ("NextUtc");
+            CREATE TABLE IF NOT EXISTS "ScheduledRuns" (
+                "Id" TEXT NOT NULL PRIMARY KEY, "TaskId" TEXT NOT NULL, "Revision" INTEGER NOT NULL,
+                "GroupId" TEXT NOT NULL, "Name" TEXT NOT NULL, "SlotUtc" TEXT NOT NULL,
+                "StartedUtc" TEXT, "FinishedUtc" TEXT, "State" TEXT NOT NULL, "Detail" TEXT NOT NULL,
+                "Content" TEXT NOT NULL, "Sources" TEXT NOT NULL, "Model" TEXT, "OperationId" TEXT,
+                "PromptTokens" INTEGER NOT NULL, "CompletionTokens" INTEGER NOT NULL, "Receipt" TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_ScheduledRuns_TaskId_SlotUtc" ON "ScheduledRuns" ("TaskId", "SlotUtc");
+            CREATE INDEX IF NOT EXISTS "IX_ScheduledRuns_SlotUtc" ON "ScheduledRuns" ("SlotUtc");
+            CREATE INDEX IF NOT EXISTS "IX_ScheduledRuns_State_SlotUtc" ON "ScheduledRuns" ("State", "SlotUtc");
             CREATE TABLE IF NOT EXISTS "OutgoingReplies" (
                 "Id" TEXT NOT NULL PRIMARY KEY,
                 "GroupId" TEXT, "PeerUserId" TEXT, "BotId" TEXT NOT NULL,
@@ -1012,6 +1033,9 @@ public class AppDbContext : DbContext
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"FallbackConnectionId\" TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"FallbackModelName\" TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"GroupMemoryInjectionEnabled\" INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE \"OutgoingReplies\" ADD COLUMN \"ScheduledRunId\" TEXT",
+            "ALTER TABLE \"ChatMessages\" ADD COLUMN \"ScheduledRunId\" TEXT",
+            "ALTER TABLE \"AiConfigs\" ADD COLUMN \"EditRevision\" INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE \"OutgoingReplies\" ADD COLUMN \"AiOperationId\" TEXT",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"ContextWindowTokens\" INTEGER NOT NULL DEFAULT 32768",
             "ALTER TABLE \"AiConfigs\" ADD COLUMN \"MaxInputTokens\" INTEGER NOT NULL DEFAULT 16384"
@@ -1022,6 +1046,14 @@ public class AppDbContext : DbContext
                 && ex.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase)) { }
         }
         await Database.ExecuteSqlRawAsync("""
+            CREATE INDEX IF NOT EXISTS "IX_Scheduled_Global" ON "ChatMessages" ("CreatedAt","Id","ScheduledRunId","ChatType")
+                WHERE "ScheduledRunId" IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS "IX_Scheduled_Group" ON "ChatMessages" ("ChatType","GroupId","CreatedAt","Id","ScheduledRunId")
+                WHERE "ScheduledRunId" IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS "IX_Response_Global" ON "ChatMessages" ("CreatedAt","Id","ChatType","IsBotMessage","IsProactive","ScheduledRunId")
+                WHERE "IsBotMessage" AND NOT "IsProactive" AND "ScheduledRunId" IS NULL;
+            CREATE INDEX IF NOT EXISTS "IX_Response_Group" ON "ChatMessages" ("ChatType","GroupId","CreatedAt","Id","IsBotMessage","IsProactive","ScheduledRunId")
+                WHERE "IsBotMessage" AND NOT "IsProactive" AND "ScheduledRunId" IS NULL;
             CREATE TABLE IF NOT EXISTS "AiUsageArchives" (
                 "Id" INTEGER NOT NULL PRIMARY KEY,
                 "CallCount" INTEGER NOT NULL, "FailedCount" INTEGER NOT NULL,

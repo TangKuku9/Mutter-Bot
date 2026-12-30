@@ -36,6 +36,7 @@ using Mutter.Web.Services;
 //   dotnet run --project tools/ProactiveCheck -- --memory-production-sim
 //   dotnet run --project tools/ProactiveCheck -- --memory-production-sim --scenarios-only
 // --logic-only 跑第 1~3 段及合成临时库运行时回归，供 CI 使用（第 4~6 段需要源库副本）。
+if (args.Contains("--scheduled-only")) { await RuntimeChecks.ScheduledTasksAsync(); Console.WriteLine("PASS  scheduled tasks"); return 0; }
 if (args.Contains("--qq-only")) return await RuntimeChecks.RunAsync(qqOnly: true) ? 0 : 1;
 var logicOnly = args.Contains("--logic-only");
 if (args.Contains("--connections-only")) return await AiConnectionChecks.RunAsync() ? 0 : 1;
@@ -1444,7 +1445,18 @@ defaultUpdate.Normalize();
 Check(defaultUpdate.Mode == UpdateSettings.ModeAuto &&
       defaultUpdate.Source == UpdateSettings.SourceGitHub,
     "更新设置默认：自动方式 + GitHub 官方源");
-Check(defaultUpdate.Validate(out _), "官方源使用内置公钥时配置校验通过");
+Check(defaultUpdate.Validate(out _) && UpdateSignature.TryValidatePublicKey(defaultUpdate.PublicKey, out _),
+    "官方源内置公钥可用于验签");
+var officialUpdate = new UpdateSettingsDto { Mode = UpdateSettings.ModeFull }.ToSettings();
+officialUpdate.Normalize();
+Check(officialUpdate.Mode == UpdateSettings.ModeFull && officialUpdate.Source == UpdateSettings.SourceGitHub &&
+      officialUpdate.PublicKey == UpdateSettings.DefaultPublicKey,
+    "只提交更新方式时自动使用官方源和内置公钥");
+officialUpdate.ManifestUrl = "https://mirror.example.com/update.json";
+officialUpdate.PublicKey = "previous-key";
+officialUpdate.Normalize();
+Check(officialUpdate.ManifestUrl == "" && officialUpdate.PublicKey == UpdateSettings.DefaultPublicKey,
+    "切回官方源时不沿用镜像地址或公钥");
 
 var mirrorUpdate = new UpdateSettings
 {
@@ -1452,13 +1464,15 @@ var mirrorUpdate = new UpdateSettings
     ManifestUrl = "https://mirror.example.com/mutter-bot/update.json",
     PublicKey = "configured"
 };
-Check(mirrorUpdate.Validate(out _), "镜像源在填写 HTTPS 清单与公钥后通过校验");
+mirrorUpdate.Normalize();
+Check(mirrorUpdate.Validate(out _) && mirrorUpdate.PublicKey == "configured", "镜像源保留自己的清单与公钥");
 var missingKey = new UpdateSettings
 {
     Source = UpdateSettings.SourceMirror,
     ManifestUrl = "https://mirror.example.com/mutter-bot/update.json",
     PublicKey = string.Empty
 };
+missingKey.Normalize();
 Check(!missingKey.Validate(out _), "镜像源缺少公钥时拒绝保存");
 var insecureMirror = new UpdateSettings
 {
@@ -1530,6 +1544,7 @@ var manifestJson = """
     """;
 Check(UpdateManifest.TryParse(Encoding.UTF8.GetBytes(manifestJson), out _) is not null,
     "合法 update.json 可解析");
+await UpdateMirrorChecks.RunAsync(Check);
 var badManifestJson = manifestJson.Replace(
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "bad", StringComparison.Ordinal);
 Check(UpdateManifest.TryParse(Encoding.UTF8.GetBytes(badManifestJson), out _) is null,

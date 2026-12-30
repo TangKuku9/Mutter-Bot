@@ -6,6 +6,8 @@ namespace Mutter.Web.Models;
 /// </summary>
 public class AiConfigInputDto
 {
+    /// <summary>旧客户端可省略，新面板提交读取时的全局草稿版本。</summary>
+    public long? EditRevision { get; set; }
     public string FallbackConnectionId { get; set; } = string.Empty;
     public string FallbackModelName { get; set; } = string.Empty;
     public string ProviderConnectionId { get; set; } = string.Empty;

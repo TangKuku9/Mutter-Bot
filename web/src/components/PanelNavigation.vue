@@ -28,7 +28,7 @@
 
 <script setup>
 import { useRoute } from 'vue-router'
-import { Odometer, ChatDotRound, DataLine, Setting, User, ChatLineSquare, Document, Postcard, ChatDotSquare, InfoFilled, Close, Collection, Picture } from '@element-plus/icons-vue'
+import { Odometer, ChatDotRound, DataLine, Setting, User, ChatLineSquare, Document, Postcard, ChatDotSquare, InfoFilled, Timer, Message, Link, Close, Collection, Picture } from '@element-plus/icons-vue'
 import { panelSections } from '../panelNavigation'
 import { botReadiness } from '../botStatus'
 import { appVersion } from '../version'
@@ -36,5 +36,5 @@ import { appVersion } from '../version'
 defineProps({ dismissible: Boolean })
 defineEmits(['close'])
 const route = useRoute()
-const icons = { Odometer, ChatDotRound, DataLine, Setting, User, ChatLineSquare, Document, Postcard, ChatDotSquare, InfoFilled, Collection, Picture }
+const icons = { Odometer, ChatDotRound, DataLine, Setting, User, ChatLineSquare, Document, Postcard, ChatDotSquare, InfoFilled, Timer, Message, Link, Collection, Picture }
 </script>
