@@ -331,7 +331,8 @@ npm run build
 - **首次日期版本的升级说明**：旧版更新器用 `System.Version` 解析清单与标签，无法识别纯日期 `261109`。从 2.4.0 及更早版本升级到第一个日期版本时，面板内一键更新不可用，发布说明必须提示手动下载安装；从该版本起，新旧格式（`261109` / `261109.0.0` / 旧 `x.y.z`）均由 `AppVersion` 统一归一化。
 - **产物**：工作流在 Windows 与 Linux runner 上分别构建 `win-x64`、`linux-x64` 的 self-contained 与 framework-dependent 包，附带 `SHA256SUMS.txt`。自包含包额外生成 `*-app.zip` 应用层包和 `update.json` 清单；配置了 `UPDATE_SIGNING_KEY` 时还会生成 `update.json.sig`。工作流创建 **draft** Release。
 - **应用层包**：CI 用 `tools/packaging/make_update_assets.py` 对比发布目录与 .NET 运行时包，只打包程序文件；`update.json` 记录运行时版本与 SHA256。修改打包逻辑时必须保证运行时文件不被误归入应用层，否则安装校验会拒绝。
-- **签名密钥**：镜像/自定义更新源依赖 ECDSA P-256 签名。私钥只放在 GitHub Actions Secret `UPDATE_SIGNING_KEY`，公钥由用户在面板填写；不要把私钥提交到仓库或写进 `appsettings.json`。
+- 官方更新源与自动镜像使用 `UpdateSettings.DefaultPublicKey` 内置的 ECDSA P-256 公钥。GitHub 直连验签失败时停止更新，自动镜像验签失败时跳过该镜像。手动指定的镜像和自定义源也必须提供签名，可单独配置公钥。发布私钥只放在 GitHub Actions Secret `UPDATE_SIGNING_KEY` 中，切勿提交到仓库或写进 `appsettings.json`。
+- `UpdateService.MirrorHosts` 仅用于本仓库的公开 Release。调整镜像时需实测 `latest/download/update.json`、同路径的 `.sig` 和按版本下载的更新包。更新回归使用 `tools/ProactiveCheck/Fixtures` 中的正式版清单与签名，必须保留原始字节。
 - **发布前检查**：在 GitHub Release 页面确认完整包、应用层包、`update.json`、校验和与发布说明无误后，再手动点击 Publish release。
 
 ---

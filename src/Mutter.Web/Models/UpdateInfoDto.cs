@@ -30,6 +30,7 @@ public class UpdateInfoDto
 
     /// <summary>本次检查使用的更新源：github / mirror / custom。</summary>
     public string Source { get; set; } = UpdateSettings.SourceGitHub;
+    public string? MirrorHost { get; set; }
 
     /// <summary>valid / missing / invalid / not_configured / legacy。</summary>
     public string SignatureStatus { get; set; } = "not_configured";

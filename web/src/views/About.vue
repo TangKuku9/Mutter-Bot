@@ -115,6 +115,7 @@
                 </el-link>
               </el-tooltip>
               <span v-else class="update-feedback" :class="updateState.type">{{ updateState.text }}</span>
+              <span v-if="activeMirror" class="update-feedback muted">镜像 · {{ activeMirror }}</span>
               <span v-if="updatePlanText && !update.downloading" class="update-feedback muted">{{ updatePlanText }}</span>
               <el-button
                 :loading="update.checking"
@@ -247,7 +248,7 @@
   </div>
 
   <el-dialog v-model="updateSettingsVisible" title="更新设置" width="660px" @closed="resetSettingsFeedback">
-    <el-form label-width="96px">
+    <el-form label-width="96px" :disabled="!settingsLoaded || settingsSaving || settingsTesting">
       <el-form-item label="更新方式">
         <el-radio-group v-model="updateSettings.mode">
           <el-radio-button value="auto">自动</el-radio-button>
@@ -255,16 +256,19 @@
           <el-radio-button value="check">仅检查</el-radio-button>
         </el-radio-group>
         <div class="hint">
-          自动：运行时版本一致时优先下载约 5-6MB 的应用层包，否则自动改用完整包。
+          “自动”会优先下载兼容的应用层包，否则使用完整包。安装前仍需确认。
         </div>
       </el-form-item>
 
       <el-form-item label="更新源">
         <el-radio-group v-model="updateSettings.source">
-          <el-radio-button value="github">GitHub 官方</el-radio-button>
-          <el-radio-button value="mirror">镜像</el-radio-button>
+          <el-radio-button value="github">GitHub 优先</el-radio-button>
+          <el-radio-button value="mirror">指定镜像</el-radio-button>
           <el-radio-button value="custom">自定义</el-radio-button>
         </el-radio-group>
+        <div v-if="updateSettings.source === 'github'" class="hint">
+          优先直连 GitHub，连接失败时自动尝试第三方镜像。已内置更新地址和验签公钥，无需配置。
+        </div>
       </el-form-item>
 
       <el-form-item v-if="updateSettings.source !== 'github'" label="清单地址">
@@ -274,21 +278,21 @@
         />
       </el-form-item>
 
-      <el-form-item label="签名公钥">
+      <el-form-item v-if="updateSettings.source !== 'github'" label="签名公钥">
         <el-input
           v-model="updateSettings.publicKey"
           type="textarea"
           :rows="3"
-          placeholder="PEM 或 Base64 SPKI；镜像/自定义源必填"
+          placeholder="请输入 PEM 或 Base64 SPKI 格式的公钥"
         />
         <div class="hint">
-          镜像/自定义源必须提供公钥并验证 update.json 签名；官方源可留空。
+          镜像和自定义源必须验证更新清单的签名。请填写发布方的公钥，切勿填写私钥。
         </div>
       </el-form-item>
 
       <el-form-item>
-        <el-button :loading="settingsTesting" :disabled="!settingsLoaded" @click="testUpdateSource">测试更新源</el-button>
-        <el-button type="primary" :loading="settingsSaving" :disabled="!settingsLoaded" @click="saveUpdateSettings">保存</el-button>
+        <el-button :loading="settingsTesting" @click="testUpdateSource">测试更新源</el-button>
+        <el-button type="primary" :loading="settingsSaving" @click="saveUpdateSettings">保存</el-button>
       </el-form-item>
     </el-form>
 
@@ -300,6 +304,7 @@
         {{ settingsTestResult.reachable ? '源可用' : '源不可用' }}
       </el-tag>
       <span v-if="settingsTestResult.version">版本 {{ settingsTestResult.version }}</span>
+      <span v-if="settingsTestResult.mirrorHost">镜像 · {{ settingsTestResult.mirrorHost }}</span>
       <span>{{ settingsTestResult.latencyMs }} ms</span>
       <span>签名：{{ signatureLabel(settingsTestResult.signatureStatus) }}</span>
       <span v-if="settingsTestResult.reachable">
@@ -315,13 +320,12 @@
 
     <div class="probe-footnote">
       更新设置保存在安装目录的 <code>update-settings.json</code>，更新时不会被覆盖。
-      官方清单地址：<code>{{ updateSettings.officialManifestUrl }}</code>
     </div>
   </el-dialog>
 </template>
 
 <script setup>
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, ChatDotRound, Download, Opportunity, Picture, User, Search, Monitor, Check } from '@element-plus/icons-vue'
 import { appVersion as version } from '../version'
@@ -396,6 +400,8 @@ const update = ref({
   runtimeChanged: false,
   source: 'github',
   signatureStatus: '',
+  mirrorHost: '',
+  downloadMirrorHost: '',
   stagedKind: '',
   releaseUrl: '',
   error: '',
@@ -411,8 +417,15 @@ const updateSettings = ref({
   mode: 'auto',
   source: 'github',
   manifestUrl: '',
-  publicKey: '',
-  officialManifestUrl: ''
+  publicKey: ''
+})
+const settingsPayload = computed(() => {
+  const { mode, source, manifestUrl, publicKey } = updateSettings.value
+  return source === 'github' ? { mode, source } : { mode, source, manifestUrl, publicKey }
+})
+watch(settingsPayload, () => {
+  settingsTestResult.value = null
+  settingsError.value = ''
 })
 let updateTimer = null
 let progressTimer = null
@@ -431,6 +444,12 @@ const downloadBytesText = computed(() => {
   const total = update.value.totalBytes
   if (!downloaded && !total) return ''
   return total > 0 ? `${formatBytes(downloaded)} / ${formatBytes(total)}` : formatBytes(downloaded)
+})
+
+const activeMirror = computed(() => {
+  const state = update.value
+  if (state.downloading || state.staged || state.resumable) return state.downloadMirrorHost
+  return state.checking || state.error ? '' : state.mirrorHost
 })
 
 const updatePlanText = computed(() => {
@@ -484,12 +503,14 @@ const applyProgress = (data) => {
   const percent = Math.max(0, Math.min(100, Math.round(Number(data?.percent) || 0)))
   const downloadedBytes = Math.max(0, Number(data?.downloadedBytes) || 0)
   const totalBytes = Math.max(0, Number(data?.totalBytes) || 0)
+  const downloadMirrorHost = data?.mirrorHost || ''
 
   if (active && ['downloading', 'retrying', 'verifying', 'extracting'].includes(phase)) {
     update.value = {
       ...update.value,
       checking: false,
       downloading: true,
+      downloadMirrorHost,
       installing: false,
       staged: false,
       progress: percent,
@@ -511,6 +532,7 @@ const applyProgress = (data) => {
       checking: false,
       downloading: false,
       staged: true,
+      downloadMirrorHost,
       stagedVersion: data?.version || update.value.stagedVersion,
       stagedKind: data?.kind || update.value.stagedKind,
       progress: 100,
@@ -535,6 +557,7 @@ const applyProgress = (data) => {
       downloadedBytes,
       totalBytes,
       resumable: Boolean(data?.resumable),
+      downloadMirrorHost,
       progressError: data?.error || ''
     }
     return 'paused'
@@ -584,7 +607,8 @@ const checkUpdate = async () => {
   let patch
   let checked = false
   try {
-    const { data } = await api.get('/update', { timeout: 15000, skipErrorMessage: true })
+    // 最多三条线路各 7 秒，另留 GitHub 旧版 API 与请求开销。
+    const { data } = await api.get('/update', { timeout: 30000, skipErrorMessage: true })
     checked = true
     patch = {
       currentVersion: data.currentVersion || '',
@@ -599,6 +623,7 @@ const checkUpdate = async () => {
       recommendedKind: data.recommendedKind || 'full',
       runtimeChanged: Boolean(data.runtimeChanged),
       source: data.source || 'github',
+      mirrorHost: data.mirrorHost || '',
       signatureStatus: data.signatureStatus || '',
       staged: Boolean(data.staged),
       stagedVersion: data.stagedVersion || '',
@@ -821,8 +846,8 @@ const testUpdateSource = async () => {
   settingsError.value = ''
   settingsTestResult.value = null
   try {
-    const { data } = await api.post('/update/test-source', updateSettings.value, {
-      timeout: 20000,
+    const { data } = await api.post('/update/test-source', settingsPayload.value, {
+      timeout: 30000,
       skipErrorMessage: true
     })
     settingsTestResult.value = data
@@ -838,7 +863,7 @@ const saveUpdateSettings = async () => {
   settingsSaving.value = true
   settingsError.value = ''
   try {
-    await api.put('/update/settings', updateSettings.value, {
+    await api.put('/update/settings', settingsPayload.value, {
       timeout: 10000,
       skipErrorMessage: true
     })

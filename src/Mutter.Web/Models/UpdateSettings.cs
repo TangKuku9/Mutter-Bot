@@ -16,7 +16,7 @@ public sealed class UpdateSettings
 
     /// <summary>
     /// 官方发布清单的公钥。私钥只存在于 GitHub Actions Secret UPDATE_SIGNING_KEY；
-    /// 用户也可以在面板里改成自己的公钥（例如使用自建镜像）。
+    /// 镜像或自定义源可单独配置其他公钥。
     /// </summary>
     public const string DefaultPublicKey =
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGGu4MO77xKlKL9kmjXNBVughwEpSfRZtxlEVE+0j3EfiL7usXJUF2Z7lkkvJpaMiiMcbd0eBNW3EfuA5qD15YA==";
@@ -39,7 +39,12 @@ public sealed class UpdateSettings
 
         if (Mode.Length == 0) Mode = ModeAuto;
         if (Source.Length == 0) Source = SourceGitHub;
-        if (Source == SourceGitHub) ManifestUrl = string.Empty;
+        if (Source == SourceGitHub)
+        {
+            // 保存、加载旧配置和测试时都使用内置值，避免沿用其他源的公钥或空值。
+            ManifestUrl = string.Empty;
+            PublicKey = DefaultPublicKey;
+        }
     }
 
     public bool Validate(out string error)

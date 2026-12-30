@@ -31,6 +31,7 @@ public class UpdateSettingsDto
 public class UpdateSourceTestDto
 {
     public bool Reachable { get; set; }
+    public string? MirrorHost { get; set; }
     public string? Error { get; set; }
     public string? Version { get; set; }
     public int LatencyMs { get; set; }
