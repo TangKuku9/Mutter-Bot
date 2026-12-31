@@ -90,13 +90,23 @@ internal static partial class RuntimeChecks
             ExternalSearch = new() { Enabled = true, Provider = "tavily", ApiKey = "test-key" } });
         env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             { Content = new StringContent("""{"results":[{"title":"news","url":"https://example.com/a","content":"news item"}]}""") });
-        env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("""[{"text":"one","url":"https://example.com/a","time":"2026-11-03 11:00"},{"text":"old","url":"https://example.com/a","time":"2024-01-01 11:00"},{"text":"fake","url":"https://example.com/b","time":"2026-11-03 11:00"}]"""));
+        env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("今日要点：news item 已确认。"));
         var search = aiRule with { Kind = "search", Range = "24h", Queries = ["news"], Counts = [2] };
-        Require(await panel.Preview(search, ct) is BadRequestObjectResult, "资料不足不允许凑数");
+        Require(await panel.Preview(search, ct) is OkObjectResult, "联网简报直接采用模型文本");
         var run = new ScheduledRun { SlotUtc = env.Clock.GetUtcNow().UtcDateTime };
         await runner.GenerateAsync(search with { Strict = false }, run, true, ct);
-        Require(run.Content.Contains("one") && !run.Content.Contains("old") && !run.Content.Contains("fake") && run.Detail.Contains("1/2")
-            && env.Api.ActiveCalls == 3, "时间窗口与来源校验");
+        Require(run.Content.Contains("今日要点") && run.Sources.Contains("https://example.com/a")
+            && run.Detail.Contains("引用 1 个来源") && env.Api.ActiveCalls == 3, "联网简报发送自由文本并记录来源");
+        env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent("""{"results":[]}""") });
+        Require(await panel.Preview(search with { Queries = ["missing"] }, ct) is BadRequestObjectResult, "严格模式无来源不得发送");
+        try
+        {
+            await runner.GenerateAsync(search with { Queries = ["missing"], Strict = false },
+                new ScheduledRun { SlotUtc = env.Clock.GetUtcNow().UtcDateTime }, true, ct);
+            throw new InvalidOperationException("无来源仍应失败");
+        }
+        catch (ScheduledTaskError) { }
         Require(await panel.Delete(job.Id, 1, ct) is ConflictObjectResult && await panel.Delete(job.Id, 2, ct) is NoContentResult
             && await db.ScheduledRuns.CountAsync() == 5, "删除保留运行记录");
 
@@ -125,5 +135,27 @@ internal static partial class RuntimeChecks
         await scheduler.RecoverAsync(ct);
         Require(await db.ScheduledRuns.CountAsync(r => r.State == "unknown") == 2 && env.Api.ActiveCalls == 4,
             "发送中断后不得自动重投");
+
+        env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent("""{"results":[{"title":"news","url":"https://example.com/a","content":"news item"}]}""") });
+        env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("今日要点：news item。详见 https://example.com/very/long/path?token=abc 了解更多。"));
+        var deliveryTask = search with { Name = "联网送达", Enabled = true, Frequency = "once", Date = "2027-06-01",
+            Times = ["12:00"], Queries = ["delivery"], Counts = [1], Strict = false };
+        Require(await panel.Create(new(deliveryTask), ct) is OkObjectResult, "创建联网送达任务");
+        var deliveryJob = (await db.ScheduledTasks.AsNoTracking().ToListAsync()).Single(t => t.Options.Name == "联网送达");
+        var deliveryRun = new ScheduledRun { TaskId = deliveryJob.Id, Revision = deliveryJob.Revision, GroupId = "GROUP",
+            Name = "联网送达", SlotUtc = env.Clock.GetUtcNow().UtcDateTime, State = "queued" };
+        db.ScheduledRuns.Add(deliveryRun);
+        await db.SaveChangesAsync(ct);
+        await runner.RunAsync(deliveryRun.Id, ct);
+        db.ChangeTracker.Clear();
+        var delivered = await db.ScheduledRuns.AsNoTracking().SingleAsync(r => r.Id == deliveryRun.Id);
+        Require(delivered.State == "sent" && delivered.Content.Contains("今日要点")
+            && !delivered.Content.Contains("https://example.com/very/long") && delivered.Sources.Contains("https://example.com/a"),
+            "定时联网正文去除长网址");
+        var message = env.Api.RichMessages.Last();
+        Require(message.PlainText!.Contains("检索来源：example.com") && !message.PlainText.Contains("https://example.com/very/long")
+            && message.MarkdownText!.Contains("检索来源：[example.com](https://example.com/a)"),
+            "定时联网使用短来源脚注");
     }
 }
