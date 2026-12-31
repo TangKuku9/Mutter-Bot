@@ -74,7 +74,7 @@ public sealed class ReplyDispatcher(
             return new DeliveryResult(DeliveryStates.Skipped, Detail: ProactiveOutcomes.SkippedCancelled);
         }
         if (blocked is not null) return new DeliveryResult(DeliveryStates.Skipped, Detail: blocked);
-        if (reply.IsProactive || reply.ReplyToMessageId is null
+        if (reply.IsProactive || reply.ReplyToMessageId is null && reply.ScheduledRunId is null
             || !richUi.UseMarkdown(reply.GroupId))
             searchMarkdown = null;
         PreparedGroupSticker? sticker = null;
@@ -201,7 +201,14 @@ public sealed class ReplyDispatcher(
                     PlainText = reply.Content, MarkdownText = searchMarkdown.Text + "\n\n" + image,
                     MarkdownWithoutImage = searchMarkdown.Text, ForceVerifyImageResource = true
                 }
-                : reply.ScheduledRunId is null && reply.GroupId is not null ? TryCreateMarkdown(reply, null, null, markdownText) : null;
+                : reply.ScheduledRunId is not null && searchMarkdown is not null && reply.GroupId is not null
+                    && searchMarkdown.Text.Length <= richUi.Options.MaxMarkdownChars
+                    ? new OutboundMessage
+                    {
+                        PlainText = reply.Content, MarkdownText = searchMarkdown.Text,
+                        MarkdownWithoutImage = searchMarkdown.Text
+                    }
+                    : reply.ScheduledRunId is null && reply.GroupId is not null ? TryCreateMarkdown(reply, null, null, markdownText) : null;
             var activeResult = reply.GroupId is not null
                 ? activeMarkdown is not null
                     ? await active.SendGroupActiveRichAsync(reply.GroupId, activeMarkdown, ct)

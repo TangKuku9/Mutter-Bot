@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test'
+import { newTask } from '../src/scheduledTasks.js'
 
 async function mock(page) {
-  const state = { tasks: [], latest: [], writes: [], errors: [] }
+  const state = { tasks: [], templates: [], latest: [], writes: [], errors: [] }
   page.on('pageerror', error => state.errors.push(error.message))
   await page.route('**/hub/**', r => r.fulfill({ status: 503 }))
   await page.route('**/api/**', async route => {
@@ -13,8 +14,14 @@ async function mock(page) {
     if (path === '/api/config/ai/connections') return ok([])
     if (path === '/api/scheduled-tasks/preview') return ok({ content: '预览正文' })
     if (path === '/api/scheduled-tasks/runs') return ok([{ id:'r1', name:'读书提醒', groupId:'A', state:'unknown', slotUtc:'2026-12-30T00:00:00', detail:'请核查平台回执' }])
+    if (path.startsWith('/api/scheduled-tasks/templates')) {
+      if (method === 'DELETE') { state.templates = []; return ok({}) }
+      const { options, revision } = req.postDataJSON()
+      state.templates = [{ id:'tpl', revision:(revision || 0) + 1, options }]
+      return ok(state.templates[0])
+    }
     if (path.startsWith('/api/scheduled-tasks')) {
-      if (method === 'GET') return ok({ tasks:state.tasks, latest:state.latest })
+      if (method === 'GET') return ok({ tasks:state.tasks, templates:state.templates, latest:state.latest })
       if (method === 'DELETE') { state.tasks = []; return ok({}) }
       const { options } = req.postDataJSON()
       state.tasks = [{ id:'task', revision:1, options, nextUtc:options.enabled ? '2026-12-31T00:00:00Z' : null }]
@@ -50,6 +57,79 @@ test('定时任务空库、预览、创建、启停、记录、删除', async ({
   await page.getByRole('button',{ name:'删除',exact:true }).click()
   await page.getByRole('button',{name:/确定|确认|OK/}).last().click()
   await expect(page.getByText(/还没有任务/)).toBeVisible()
+  expect(state.errors).toEqual([])
+})
+test('没有接入群时也能直接创建任务模板', async ({page}) => {
+  const state = await mock(page)
+  await page.route('**/api/groups', route => route.fulfill({json:[]}))
+  await page.goto('/#/scheduled-tasks')
+  await page.getByRole('tab',{name:'任务模板'}).click()
+  await page.getByRole('button',{name:'新建模板'}).click()
+  const drawer = page.getByRole('dialog',{name:'新建任务模板'})
+  await drawer.getByRole('textbox',{name:'模板名称'}).fill('下班提醒')
+  await drawer.getByPlaceholder('直接发送这里的文字').fill('今天辛苦了！')
+  await drawer.getByRole('button',{name:'保存模板'}).click()
+  await expect(page.locator('.template-row')).toContainText('下班提醒')
+  expect(state.writes.map(w => w.path)).toEqual(['/api/scheduled-tasks/templates'])
+  expect(state.errors).toEqual([])
+})
+test('从任务保存模板，套用时清空群和日期，独立编辑、删除', async ({page}) => {
+  const state = await mock(page)
+  state.tasks.push({ id:'origin', revision:1, nextUtc:'2027-01-01T00:00:00Z',
+    options:{ ...newTask('A'), enabled:true, name:'早读', prompt:'开始阅读', frequency:'once', date:'2027-01-01' } })
+  await page.goto('/#/scheduled-tasks')
+  await page.getByRole('button',{name:'保存为模板'}).click()
+  await page.getByPlaceholder('模板名称').fill('阅读活动')
+  await page.getByRole('button',{name:'保存模板'}).click()
+  await expect.poll(() => state.templates.length).toBe(1)
+  expect(state.templates[0].options).toMatchObject({name:'阅读活动',groupId:'',enabled:false,date:'',frequency:'once'})
+  expect(state.tasks[0].options).toMatchObject({name:'早读',enabled:true})
+  await page.reload()
+  await page.getByRole('tab',{name:'任务模板'}).click()
+  await page.getByRole('button',{name:'使用模板'}).click()
+  const drawer = page.getByRole('dialog')
+  await expect(drawer.getByPlaceholder('直接发送这里的文字')).toHaveValue('开始阅读')
+  await expect(drawer.locator('input[type=date]')).toHaveValue('')
+  await expect(drawer.getByRole('switch')).not.toBeChecked()
+  await drawer.getByRole('button',{name:'保存任务'}).click()
+  await expect(drawer.getByText('请填写任务名称并选择目标群')).toBeVisible()
+  await drawer.getByRole('button',{name:'取消'}).click()
+  await page.locator('.template-row').getByRole('button',{name:'编辑'}).click()
+  await expect(drawer.getByRole('combobox',{name:'目标群'})).toHaveCount(0)
+  await drawer.getByPlaceholder('直接发送这里的文字').fill('模板独立修改')
+  await drawer.getByRole('button',{name:'保存模板'}).click()
+  await expect(page.locator('.template-row')).toContainText('模板独立修改')
+  await page.locator('.template-row').getByRole('button',{name:'删除'}).click()
+  await page.getByRole('button',{name:/确定|确认|OK/}).last().click()
+  await expect(page.getByText(/还没有模板/)).toBeVisible()
+  expect(state.tasks[0].options.prompt).toBe('开始阅读')
+  expect(state.errors).toEqual([])
+})
+test('手机将联网草稿存为模板，再从新建任务选择模板', async ({page}) => {
+  const state = await mock(page)
+  await page.setViewportSize({width:390,height:844})
+  await page.goto('/#/scheduled-tasks?group=A')
+  await page.getByRole('button',{name:'新建任务'}).click()
+  const drawer = page.getByRole('dialog',{name:'新建定时任务'})
+  await drawer.getByText('AI 联网生成',{exact:true}).click()
+  await drawer.getByPlaceholder('描述任务、受众和期望的输出格式').fill('整理今日新闻')
+  await drawer.getByText('添加检索组').click()
+  await drawer.getByPlaceholder('检索词或栏目').fill('新书')
+  await drawer.getByRole('button',{name:'保存为模板'}).click()
+  await page.getByPlaceholder('模板名称').fill('新书速递')
+  await page.getByRole('button',{name:'保存模板'}).click()
+  await expect.poll(() => state.templates.length).toBe(1)
+  expect(state.tasks).toEqual([])
+  await drawer.getByRole('button',{name:'取消'}).click()
+  await page.getByRole('button',{name:'放弃修改'}).click()
+  await expect(drawer).toHaveCount(0)
+  await page.getByRole('button',{name:'新建任务'}).click()
+  await drawer.getByRole('combobox',{name:'从模板填写'}).click()
+  await page.getByRole('option',{name:'新书速递'}).click()
+  await expect(drawer.getByPlaceholder('检索词或栏目')).toHaveValue('新书')
+  await drawer.getByRole('button',{name:'保存任务'}).click()
+  await expect.poll(() => state.tasks.length).toBe(1)
+  expect(state.tasks[0].options).toMatchObject({name:'新书速递',groupId:'A',enabled:false,queries:['新书']})
   expect(state.errors).toEqual([])
 })
 test('手机可编辑任意联网栏目和每周多时刻', async ({page}) => {

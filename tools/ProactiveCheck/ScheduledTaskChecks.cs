@@ -44,7 +44,29 @@ internal static partial class RuntimeChecks
             && (rule with { Frequency = "once", Date = "2027-01-01", Times = ["00:01"] }).NextAfter(friday)
                 == new DateTime(2026, 12, 31, 16, 1, 0, DateTimeKind.Utc), "北京时间与周末计算");
         Require((rule with { Times = ["25:01"] }).Error() != null && (rule with { Frequency = "weekly" }).Error() != null, "错误计划");
+        var templateRule = rule with { Kind = "search", Frequency = "once", Date = "2027-01-02", Times = ["08:00"],
+            SystemPrompt = "简明", Template = "早报 {content}", Queries = ["新闻"], Counts = [2], Strict = false,
+            ProviderConnectionId = "provider", ModelName = "model", Range = "24h" };
+        Require(await panel.CreateTemplate(new(templateRule with { Prompt = "" }), ct) is BadRequestObjectResult
+            && await panel.CreateTemplate(new(templateRule), ct) is OkObjectResult, "旧库可保存模板并校验内容");
+        db.ChangeTracker.Clear();
+        var template = await db.ScheduledTaskTemplates.AsNoTracking().SingleAsync(ct);
+        var copy = template.Options;
+        Require(copy.GroupId == "" && !copy.Enabled && copy.Date == "" && copy.Times.Single() == "08:00"
+            && copy.Template == "早报 {content}" && copy.Queries.Single() == "新闻" && copy.Counts.Single() == 2
+            && !copy.Strict && copy.ModelName == "model" && copy.Range == "24h"
+            && !await db.ScheduledTasks.AnyAsync(ct) && env.Http.Requests.Count == 0, "模板不关联群、不执行、不调用模型");
+        Require(await panel.UpdateTemplate(template.Id, new(copy with { Name = "早报" }, 1), ct) is OkObjectResult
+            && await panel.UpdateTemplate(template.Id, new(copy, 1), ct) is ConflictObjectResult
+            && await panel.DeleteTemplate(template.Id, 1, ct) is ConflictObjectResult, "模板修改及删除需校验版本");
+        var listed = (OkObjectResult)await panel.List(ct);
+        Require(System.Text.Json.JsonSerializer.SerializeToElement(listed.Value).GetProperty("Templates")[0]
+            .GetProperty("Options").GetProperty("Name").GetString() == "早报", "列表返回更新后的模板");
+        Require(await panel.Create(new(copy with { GroupId = "GROUP" }), ct) is BadRequestObjectResult,
+            "套用单次模板后仍需选择日期");
         Require(await panel.Create(new(rule), ct) is OkObjectResult, "创建失败");
+        Require(await panel.DeleteTemplate(template.Id, 2, ct) is NoContentResult
+            && !await db.ScheduledTaskTemplates.AnyAsync(ct) && await db.ScheduledTasks.CountAsync(ct) == 1, "删除模板不影响任务");
         var job = await db.ScheduledTasks.AsNoTracking().SingleAsync();
         Require(await panel.Update(job.Id, new(rule, 0), ct) is ConflictObjectResult, "冲突写入");
         Require(await panel.Preview(rule, ct) is OkObjectResult && env.Api.ActiveCalls == 0 && !await db.ScheduledRuns.AnyAsync(), "预览不可投递");
@@ -90,13 +112,23 @@ internal static partial class RuntimeChecks
             ExternalSearch = new() { Enabled = true, Provider = "tavily", ApiKey = "test-key" } });
         env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             { Content = new StringContent("""{"results":[{"title":"news","url":"https://example.com/a","content":"news item"}]}""") });
-        env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("""[{"text":"one","url":"https://example.com/a","time":"2026-11-03 11:00"},{"text":"old","url":"https://example.com/a","time":"2024-01-01 11:00"},{"text":"fake","url":"https://example.com/b","time":"2026-11-03 11:00"}]"""));
+        env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("今日要点：news item 已确认。"));
         var search = aiRule with { Kind = "search", Range = "24h", Queries = ["news"], Counts = [2] };
-        Require(await panel.Preview(search, ct) is BadRequestObjectResult, "资料不足不允许凑数");
+        Require(await panel.Preview(search, ct) is OkObjectResult, "联网简报直接采用模型文本");
         var run = new ScheduledRun { SlotUtc = env.Clock.GetUtcNow().UtcDateTime };
         await runner.GenerateAsync(search with { Strict = false }, run, true, ct);
-        Require(run.Content.Contains("one") && !run.Content.Contains("old") && !run.Content.Contains("fake") && run.Detail.Contains("1/2")
-            && env.Api.ActiveCalls == 3, "时间窗口与来源校验");
+        Require(run.Content.Contains("今日要点") && run.Sources.Contains("https://example.com/a")
+            && run.Detail.Contains("引用 1 个来源") && env.Api.ActiveCalls == 3, "联网简报发送自由文本并记录来源");
+        env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent("""{"results":[]}""") });
+        Require(await panel.Preview(search with { Queries = ["missing"] }, ct) is BadRequestObjectResult, "严格模式无来源不得发送");
+        try
+        {
+            await runner.GenerateAsync(search with { Queries = ["missing"], Strict = false },
+                new ScheduledRun { SlotUtc = env.Clock.GetUtcNow().UtcDateTime }, true, ct);
+            throw new InvalidOperationException("无来源仍应失败");
+        }
+        catch (ScheduledTaskError) { }
         Require(await panel.Delete(job.Id, 1, ct) is ConflictObjectResult && await panel.Delete(job.Id, 2, ct) is NoContentResult
             && await db.ScheduledRuns.CountAsync() == 5, "删除保留运行记录");
 
@@ -125,5 +157,27 @@ internal static partial class RuntimeChecks
         await scheduler.RecoverAsync(ct);
         Require(await db.ScheduledRuns.CountAsync(r => r.State == "unknown") == 2 && env.Api.ActiveCalls == 4,
             "发送中断后不得自动重投");
+
+        env.SearchHttp.Handler = (_, _, _) => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StringContent("""{"results":[{"title":"news","url":"https://example.com/a","content":"news item"}]}""") });
+        env.Http.Handler = (_, _, _) => Task.FromResult(JsonReply("今日要点：news item。详见 https://example.com/very/long/path?token=abc 了解更多。"));
+        var deliveryTask = search with { Name = "联网送达", Enabled = true, Frequency = "once", Date = "2027-06-01",
+            Times = ["12:00"], Queries = ["delivery"], Counts = [1], Strict = false };
+        Require(await panel.Create(new(deliveryTask), ct) is OkObjectResult, "创建联网送达任务");
+        var deliveryJob = (await db.ScheduledTasks.AsNoTracking().ToListAsync()).Single(t => t.Options.Name == "联网送达");
+        var deliveryRun = new ScheduledRun { TaskId = deliveryJob.Id, Revision = deliveryJob.Revision, GroupId = "GROUP",
+            Name = "联网送达", SlotUtc = env.Clock.GetUtcNow().UtcDateTime, State = "queued" };
+        db.ScheduledRuns.Add(deliveryRun);
+        await db.SaveChangesAsync(ct);
+        await runner.RunAsync(deliveryRun.Id, ct);
+        db.ChangeTracker.Clear();
+        var delivered = await db.ScheduledRuns.AsNoTracking().SingleAsync(r => r.Id == deliveryRun.Id);
+        Require(delivered.State == "sent" && delivered.Content.Contains("今日要点")
+            && !delivered.Content.Contains("https://example.com/very/long") && delivered.Sources.Contains("https://example.com/a"),
+            "定时联网正文去除长网址");
+        var message = env.Api.RichMessages.Last();
+        Require(message.PlainText!.Contains("检索来源：example.com") && !message.PlainText.Contains("https://example.com/very/long")
+            && message.MarkdownText!.Contains("检索来源：[example.com](https://example.com/a)"),
+            "定时联网使用短来源脚注");
     }
 }

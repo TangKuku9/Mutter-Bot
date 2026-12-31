@@ -18,6 +18,20 @@ public sealed class ScheduledTaskEntity
     }
 }
 
+// 模板只保存可复用的配置，不参与调度和投递。
+public sealed class ScheduledTaskTemplate
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    [ConcurrencyCheck] public long Revision { get; set; }
+    public DateTime UpdatedUtc { get; set; }
+    public string ConfigJson { get; set; } = "";
+    [NotMapped] public ScheduledTaskOptions Options
+    {
+        get => JsonSerializer.Deserialize<ScheduledTaskOptions>(ConfigJson)!;
+        set => ConfigJson = JsonSerializer.Serialize(value with { GroupId = "", Enabled = false, Date = "" });
+    }
+}
+
 public sealed class ScheduledRun
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");

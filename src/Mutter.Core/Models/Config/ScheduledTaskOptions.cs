@@ -24,10 +24,12 @@ public sealed record ScheduledTaskOptions
     public bool Strict { get; init; } = true;
     public int GraceMinutes { get; init; } = 10;
 
-    public string? Error()
+    public string? Error(bool forTemplate = false)
     {
-        if (string.IsNullOrWhiteSpace(Name) || Name.Length > 80 || string.IsNullOrWhiteSpace(GroupId)
-            || GroupId.Length > 256) return "请填写任务名称并选择群";
+        if (string.IsNullOrWhiteSpace(Name) || Name.Length > 80)
+            return forTemplate ? "请填写 1 至 80 字的模板名称" : "请填写任务名称";
+        if (!forTemplate && (string.IsNullOrWhiteSpace(GroupId) || GroupId.Length > 256))
+            return "请选择目标群";
         if (Kind is not ("text" or "ai" or "search") || string.IsNullOrWhiteSpace(Prompt)
             || Prompt.Length > (Kind == "text" ? 2000 : 4000)) return "请检查任务类型和任务内容";
         if (SystemPrompt is null or { Length: > 2000 } || Template is null or { Length: > 1000 }
@@ -43,9 +45,10 @@ public sealed record ScheduledTaskOptions
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out _))) return "请设置有效的频率、宽限时间和 1 至 12 个时刻";
         if (Weekdays is null || Weekdays.Length > 7 || Weekdays.Any(d => d is < 0 or > 6)
             || Frequency == "weekly" && Weekdays.Length == 0) return "请选择星期";
-        if (Date is null || Date.Length > 10 || Frequency == "once" && (Times.Length != 1 ||
-            !DateOnly.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
-            || day.Year is < 1970 or > 9998)) return "单次任务需要有效日期和一个时刻";
+        if (Frequency == "once" && Times.Length != 1) return "单次任务只能设置一个时刻";
+        if (!forTemplate && (Date is null || Date.Length > 10 || Frequency == "once" &&
+            (!DateOnly.TryParseExact(Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+            || day.Year is < 1970 or > 9998))) return "单次任务需要有效日期和一个时刻";
         return null;
     }
 
