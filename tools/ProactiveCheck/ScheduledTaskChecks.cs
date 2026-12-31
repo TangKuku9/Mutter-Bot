@@ -44,7 +44,29 @@ internal static partial class RuntimeChecks
             && (rule with { Frequency = "once", Date = "2027-01-01", Times = ["00:01"] }).NextAfter(friday)
                 == new DateTime(2026, 12, 31, 16, 1, 0, DateTimeKind.Utc), "北京时间与周末计算");
         Require((rule with { Times = ["25:01"] }).Error() != null && (rule with { Frequency = "weekly" }).Error() != null, "错误计划");
+        var templateRule = rule with { Kind = "search", Frequency = "once", Date = "2027-01-02", Times = ["08:00"],
+            SystemPrompt = "简明", Template = "早报 {content}", Queries = ["新闻"], Counts = [2], Strict = false,
+            ProviderConnectionId = "provider", ModelName = "model", Range = "24h" };
+        Require(await panel.CreateTemplate(new(templateRule with { Prompt = "" }), ct) is BadRequestObjectResult
+            && await panel.CreateTemplate(new(templateRule), ct) is OkObjectResult, "旧库可保存模板并校验内容");
+        db.ChangeTracker.Clear();
+        var template = await db.ScheduledTaskTemplates.AsNoTracking().SingleAsync(ct);
+        var copy = template.Options;
+        Require(copy.GroupId == "" && !copy.Enabled && copy.Date == "" && copy.Times.Single() == "08:00"
+            && copy.Template == "早报 {content}" && copy.Queries.Single() == "新闻" && copy.Counts.Single() == 2
+            && !copy.Strict && copy.ModelName == "model" && copy.Range == "24h"
+            && !await db.ScheduledTasks.AnyAsync(ct) && env.Http.Requests.Count == 0, "模板不关联群、不执行、不调用模型");
+        Require(await panel.UpdateTemplate(template.Id, new(copy with { Name = "早报" }, 1), ct) is OkObjectResult
+            && await panel.UpdateTemplate(template.Id, new(copy, 1), ct) is ConflictObjectResult
+            && await panel.DeleteTemplate(template.Id, 1, ct) is ConflictObjectResult, "模板修改及删除需校验版本");
+        var listed = (OkObjectResult)await panel.List(ct);
+        Require(System.Text.Json.JsonSerializer.SerializeToElement(listed.Value).GetProperty("Templates")[0]
+            .GetProperty("Options").GetProperty("Name").GetString() == "早报", "列表返回更新后的模板");
+        Require(await panel.Create(new(copy with { GroupId = "GROUP" }), ct) is BadRequestObjectResult,
+            "套用单次模板后仍需选择日期");
         Require(await panel.Create(new(rule), ct) is OkObjectResult, "创建失败");
+        Require(await panel.DeleteTemplate(template.Id, 2, ct) is NoContentResult
+            && !await db.ScheduledTaskTemplates.AnyAsync(ct) && await db.ScheduledTasks.CountAsync(ct) == 1, "删除模板不影响任务");
         var job = await db.ScheduledTasks.AsNoTracking().SingleAsync();
         Require(await panel.Update(job.Id, new(rule, 0), ct) is ConflictObjectResult, "冲突写入");
         Require(await panel.Preview(rule, ct) is OkObjectResult && env.Api.ActiveCalls == 0 && !await db.ScheduledRuns.AnyAsync(), "预览不可投递");

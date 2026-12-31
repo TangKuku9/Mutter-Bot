@@ -15,7 +15,7 @@ export function newTask(groupId = '') {
 }
 
 export function scheduleText(options) {
-  const rule = options.frequency === 'once' ? options.date : frequencies[options.frequency] +
+  const rule = options.frequency === 'once' ? options.date || '仅一次' : frequencies[options.frequency] +
     (options.frequency === 'weekly' ? options.weekdays.map(d => weekdays[d]).join('、') : '')
   return rule + ' · ' + options.times.join('、')
 }
@@ -28,12 +28,25 @@ export function localTime(value) {
     day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
-export function taskError(form, customModel) {
-  if (!form.groupId || !form.name.trim()) return '请填写任务名称并选择目标群'
+export function taskOptions(form, customModel, forTemplate = false) {
+  const options = { ...form }
+  if (!customModel || options.kind === 'text') { options.providerConnectionId = ''; options.modelName = '' }
+  if (options.kind !== 'search') { options.queries = []; options.counts = [] }
+  if (forTemplate) { options.groupId = ''; options.date = ''; options.enabled = false }
+  return options
+}
+
+export function taskError(form, customModel, forTemplate = false) {
+  if (forTemplate && !form.name.trim()) return '请填写模板名称'
+  if (!forTemplate && (!form.groupId || !form.name.trim())) return '请填写任务名称并选择目标群'
+  if (!forTemplate && form.frequency === 'once' && !form.date) return '请选择执行日期'
+  return taskContentError(form, customModel)
+}
+
+export function taskContentError(form, customModel) {
   if (!form.times.length || form.times.some(t => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t))) return '请设置有效时刻'
   if (!Number.isInteger(form.graceMinutes) || form.graceMinutes < 0 || form.graceMinutes > 60) return '允许延迟需要填写 0 至 60 分钟'
   if (form.frequency === 'weekly' && !form.weekdays.length) return '请选择星期'
-  if (form.frequency === 'once' && !form.date) return '请选择执行日期'
   if (!form.prompt.trim()) return '请填写消息或任务提示词'
   if (form.kind !== 'text' && !form.template.includes('{content}')) return '输出模板需要包含 {content}'
   if (form.kind !== 'text' && customModel && !(form.providerConnectionId && form.modelName)) return '请指定连接和模型'

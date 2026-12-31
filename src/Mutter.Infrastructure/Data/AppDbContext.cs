@@ -25,6 +25,7 @@ public class AppDbContext : DbContext
     public DbSet<QqFeedback> QqFeedbacks => Set<QqFeedback>();
     public DbSet<QqProfile> QqProfiles => Set<QqProfile>();
     public DbSet<ScheduledTaskEntity> ScheduledTasks => Set<ScheduledTaskEntity>();
+    public DbSet<ScheduledTaskTemplate> ScheduledTaskTemplates => Set<ScheduledTaskTemplate>();
     public DbSet<ScheduledRun> ScheduledRuns => Set<ScheduledRun>();
     public DbSet<OutgoingReply> OutgoingReplies => Set<OutgoingReply>();
     public DbSet<AiCallRecord> AiCallRecords => Set<AiCallRecord>();
@@ -976,6 +977,9 @@ public class AppDbContext : DbContext
                 "Id" TEXT NOT NULL PRIMARY KEY, "ConfigJson" TEXT NOT NULL, "Revision" INTEGER NOT NULL, "NextUtc" TEXT
             );
             CREATE INDEX IF NOT EXISTS "IX_ScheduledTasks_NextUtc" ON "ScheduledTasks" ("NextUtc");
+            CREATE TABLE IF NOT EXISTS "ScheduledTaskTemplates" (
+                "Id" TEXT NOT NULL PRIMARY KEY, "ConfigJson" TEXT NOT NULL, "Revision" INTEGER NOT NULL, "UpdatedUtc" TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS "ScheduledRuns" (
                 "Id" TEXT NOT NULL PRIMARY KEY, "TaskId" TEXT NOT NULL, "Revision" INTEGER NOT NULL,
                 "GroupId" TEXT NOT NULL, "Name" TEXT NOT NULL, "SlotUtc" TEXT NOT NULL,
