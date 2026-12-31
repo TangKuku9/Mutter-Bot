@@ -24,7 +24,8 @@ public sealed class ScheduledTasksController(AppDbContext db, ScheduledTaskRunne
         var latest = await db.ScheduledRuns.AsNoTracking().GroupBy(r => r.TaskId)
             .Select(g => g.OrderByDescending(r => r.SlotUtc).Select(r => new { r.TaskId, r.State, r.SlotUtc, r.Detail }).First())
             .ToListAsync(ct);
-        return Ok(new { Tasks = tasks.Select(ViewOf), Latest = latest });
+        var templates = await db.ScheduledTaskTemplates.AsNoTracking().OrderByDescending(t => t.UpdatedUtc).ToListAsync(ct);
+        return Ok(new { Tasks = tasks.Select(ViewOf), Latest = latest, Templates = templates.Select(TemplateView) });
     }
 
     [HttpGet("summary")]
@@ -49,6 +50,38 @@ public sealed class ScheduledTasksController(AppDbContext db, ScheduledTaskRunne
     }
 
     public sealed record Edit(ScheduledTaskOptions Options, long Revision = 0);
+
+    private static object TemplateView(ScheduledTaskTemplate template) =>
+        new { template.Id, template.Revision, template.Options };
+
+    [HttpPost("templates")]
+    public Task<IActionResult> CreateTemplate(Edit edit, CancellationToken ct) => SaveTemplate(null, edit, ct);
+
+    [HttpPut("templates/{id}")]
+    public Task<IActionResult> UpdateTemplate(string id, Edit edit, CancellationToken ct) => SaveTemplate(id, edit, ct);
+
+    private async Task<IActionResult> SaveTemplate(string? id, Edit edit, CancellationToken ct)
+    {
+        var options = edit.Options;
+        if (options.Error(forTemplate: true) is { } error) return BadRequest(new { error });
+        var template = id == null ? new ScheduledTaskTemplate() : await db.ScheduledTaskTemplates.FindAsync([id], ct);
+        if (template == null) return NotFound(new { error = "模板已被删除" });
+        if (template.Revision != edit.Revision) return Conflict(new { error = "模板已修改，请刷新后重试" });
+        template.Options = options with { Name = options.Name.Trim(), Times = options.Times.Distinct().Order().ToArray() };
+        template.UpdatedUtc = clock.GetUtcNow().UtcDateTime;
+        template.Revision++;
+        if (id == null) db.ScheduledTaskTemplates.Add(template);
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { return Conflict(new { error = "模板已更改，请刷新后重试" }); }
+        return Ok(TemplateView(template));
+    }
+
+    [HttpDelete("templates/{id}")]
+    public async Task<IActionResult> DeleteTemplate(string id, [FromQuery] long revision, CancellationToken ct)
+    {
+        var deleted = await db.ScheduledTaskTemplates.Where(t => t.Id == id && t.Revision == revision).ExecuteDeleteAsync(ct);
+        return deleted == 1 ? NoContent() : Conflict(new { error = "模板已更改，请刷新后确认" });
+    }
 
     [HttpPost]
     public Task<IActionResult> Create(Edit edit, CancellationToken ct) => Save(null, edit, ct);

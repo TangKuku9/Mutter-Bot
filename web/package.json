@@ -1,11 +1,11 @@
 {
   "name": "mutter-panel",
-  "version": "261230",
+  "version": "261231",
   "private": true,
   "type": "module",
   "description": "Mutter 管理面板前端源码工程",
   "overrides": {
-    "ws": "7.5.14"
+    "ws": "7.5.16"
   },
   "scripts": {
     "dev": "vite",
